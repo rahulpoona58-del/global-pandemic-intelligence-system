@@ -1,0 +1,12 @@
+fastapi>=0.100.0
+uvicorn>=0.22.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.6
+pydantic>=2.0
+alembic>=1.11.0
+pandas>=2.0.0
+numpy>=1.24.0
+scikit-learn>=1.2.0
+pyjwt[crypto]>=2.8.0
+bcrypt>=4.0.1
+redis>=5.0.0
