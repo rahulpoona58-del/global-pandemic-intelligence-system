@@ -1,23 +1,39 @@
-# Node
+# Node.js
 node_modules/
+frontend/node_modules/
 .next/
-
-# Python
-venv/
-__pycache__/
-*.pyc
+frontend/.next/
 
 # Environment
 .env
+.env.*
 .env.local
 
-# Logs
-logs/
-*.log
+# Python
+venv/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
 
 # Build
 dist/
 build/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# TypeScript
+*.tsbuildinfo
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/
 
 # OS
 .DS_Store

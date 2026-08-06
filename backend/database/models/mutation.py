@@ -1,6 +1,6 @@
 import uuid
 from datetime import date
-from sqlalchemy import ForeignKey, String, Float, Date
+from sqlalchemy import ForeignKey, String, Float, Date, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from backend.database.base import Base, AuditMixin
@@ -57,6 +57,10 @@ class Mutation(Base, AuditMixin):
     country: Mapped["Country"] = relationship(
         "Country",
         back_populates="mutations"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("country_id", "lineage", name="uq_mutation_country_lineage"),
     )
 
     def __repr__(self) -> str:

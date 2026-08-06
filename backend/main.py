@@ -15,6 +15,8 @@ from backend.data_ingestion.scheduler import global_scheduler
 from backend.auth.router import router as auth_router
 from backend.ai_advisor.router import router as chat_router
 from backend.situation_room_router import router as situation_room_router
+from backend.mutations.router import router as mutations_router
+from backend.disease_intelligence.router import router as disease_intel_router
 
 # Configure application logging
 logging.basicConfig(level=logging.INFO)
@@ -42,6 +44,8 @@ app.include_router(healthcare_router)
 app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(situation_room_router)
+app.include_router(mutations_router)
+app.include_router(disease_intel_router)
 
 # Persistent background scheduler task reference
 scheduler_task = None

@@ -190,54 +190,49 @@ export default function SituationRoom({ token }: SituationRoomProps) {
     refetchForecasts();
   };
 
-  // Render tactical glassmorphic loading screen
+  // Render professional WHO loading screen
   if (isLoading) {
     return (
-      <div className="relative w-screen h-screen overflow-hidden bg-[#09090b] flex flex-col items-center justify-center font-mono">
-        <div className="tactical-scanlines" />
-        <div className="absolute inset-0 bg-radial-gradient from-cyan-950/20 via-transparent to-transparent opacity-60" />
-        <div className="glass-panel p-8 rounded-lg flex flex-col items-center gap-6 max-w-md text-center shadow-2xl relative z-10 border border-cyber-500/30">
-          <div className="w-16 h-16 rounded-full border-4 border-t-cyber-500 border-r-cyber-500/20 border-b-cyber-500/20 border-l-cyber-500/20 animate-spin flex items-center justify-center">
-            <span className="text-[10px] text-cyber-400 animate-pulse font-bold">EOC</span>
-          </div>
+      <div className="relative w-screen h-screen overflow-hidden bg-[#F5F7FA] flex flex-col items-center justify-center font-sans">
+        <div className="bg-white border border-slate-200 p-8 rounded-lg flex flex-col items-center gap-6 max-w-md text-center shadow-md relative z-10">
+          <div className="w-12 h-12 rounded-full border-4 border-[#0F4C81] border-r-transparent animate-spin flex items-center justify-center" />
           <div className="flex flex-col gap-2">
-            <h2 className="text-xs tracking-widest text-zinc-300 font-bold animate-pulse uppercase">
-              [EOC_COMMAND_CHANNEL_CONNECTING]
+            <h2 className="text-xs font-bold text-[#0F4C81] uppercase tracking-wider font-mono">
+              Connecting EOC Telemetry Gateway
             </h2>
-            <p className="text-[9px] text-zinc-500 leading-relaxed uppercase">
-              Establishing dynamic link and downloading epidemiological matrices over secured gateway...
+            <p className="text-[10px] text-slate-500 leading-relaxed uppercase">
+              Establishing links and downloading global health surveillance metrics...
             </p>
           </div>
-          <div className="w-48 h-1.5 bg-zinc-950 border border-zinc-900 rounded overflow-hidden relative">
-            <div className="h-full bg-cyber-500 shadow-[0_0_8px_#06b6d4] absolute left-0 top-0 w-1/3 animate-pulse" style={{ animationDuration: "1.5s" }} />
+          <div className="w-48 h-1 bg-slate-100 rounded-full overflow-hidden relative">
+            <div className="h-full bg-[#0F4C81] w-1/3 animate-pulse" />
           </div>
         </div>
       </div>
     );
   }
 
-  // Render tactical red alarm offline connection screen
+  // Render professional WHO connection error screen
   if (isError) {
     return (
-      <div className="relative w-screen h-screen overflow-hidden bg-[#09090b] flex flex-col items-center justify-center font-mono">
-        <div className="tactical-scanlines" />
-        <div className="glass-panel p-8 rounded-lg flex flex-col items-center gap-6 max-w-md text-center shadow-2xl relative z-10 border border-emergency-red/40 bg-emergency-red/5">
-          <div className="w-12 h-12 rounded-full border-2 border-emergency-red flex items-center justify-center animate-pulse">
-            <span className="text-lg text-emergency-red font-bold font-mono">!</span>
+      <div className="relative w-screen h-screen overflow-hidden bg-[#F5F7FA] flex flex-col items-center justify-center font-sans">
+        <div className="bg-white border border-[#D32F2F]/20 p-8 rounded-lg flex flex-col items-center gap-5 max-w-md text-center shadow-md relative z-10 bg-red-50/10">
+          <div className="w-12 h-12 rounded-full border-2 border-[#D32F2F] flex items-center justify-center bg-red-50">
+            <span className="text-lg text-[#D32F2F] font-bold font-mono">!</span>
           </div>
           <div className="flex flex-col gap-2">
-            <h2 className="text-xs tracking-widest text-emergency-red font-bold uppercase">
-              [EOC_LINK_ERROR: DISCONNECTED]
+            <h2 className="text-xs font-bold text-[#D32F2F] uppercase tracking-wider font-mono">
+              EOC Telemetry Link Refused
             </h2>
-            <p className="text-[9px] text-zinc-400 leading-relaxed uppercase">
-              Connection to primary telemetry server refused. Verify that the database is initialized and server processes are active on the host machine.
+            <p className="text-[10.5px] text-slate-500 leading-relaxed font-medium">
+              Connection to primary public health data node timed out. Ensure the backend FastAPI server processes are online.
             </p>
           </div>
           <button
             onClick={handleManualRetry}
-            className="px-4 py-2 bg-emergency-red/20 border border-emergency-red/50 text-emergency-red text-[9px] font-bold uppercase tracking-wider rounded hover:bg-emergency-red/30 transition-all active:scale-95 cursor-pointer"
+            className="px-4 py-2 bg-[#D32F2F] text-white text-[10px] font-bold uppercase tracking-wider rounded hover:bg-[#B71C1C] transition-all shadow-sm"
           >
-            Re-establish EOC Data Link
+            Retry Telemetry Synchronisation
           </button>
         </div>
       </div>
@@ -412,6 +407,7 @@ export default function SituationRoom({ token }: SituationRoomProps) {
       <OutbreakFeed
         alerts={mappedAlerts}
         onAlertClick={handleCountrySelection}
+        token={token}
       />
 
       {/* 4. RIGHT Floating AI Forecast Engine */}
@@ -424,6 +420,7 @@ export default function SituationRoom({ token }: SituationRoomProps) {
         latestVaxPct={latestVaxPct}
         latestStressIndex={latestStressIndex}
         projectedHerdImmunityDays={latestVaxPct >= 80 ? null : projectedHerdImmunityDays}
+        token={token}
       />
 
       {/* 4.5 VACCINE INTELLIGENCE OVERLAY */}

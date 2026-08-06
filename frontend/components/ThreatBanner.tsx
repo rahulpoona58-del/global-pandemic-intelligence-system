@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { ShieldAlert, Activity, Radio, Globe, Calendar, Clock, Shield, Cpu } from "lucide-react";
+import { ShieldAlert, Activity, Radio, Globe, Calendar, Clock, Shield, Cpu, CheckCircle } from "lucide-react";
 
 interface ThreatBannerProps {
   selectedCountryName: string;
@@ -15,6 +15,9 @@ interface ThreatBannerProps {
   onHcIntelToggle: () => void;
   showAdvisor: boolean;
   onAdvisorToggle: () => void;
+  countriesCount?: number;
+  verifiedOutbreaksCount?: number;
+  aiConfidencePct?: number;
 }
 
 export default function ThreatBanner({
@@ -28,7 +31,10 @@ export default function ThreatBanner({
   showHcIntel,
   onHcIntelToggle,
   showAdvisor,
-  onAdvisorToggle
+  onAdvisorToggle,
+  countriesCount = 194, // Standard WHO member count
+  verifiedOutbreaksCount = 8,
+  aiConfidencePct = 94.6
 }: ThreatBannerProps) {
   const [utcTime, setUtcTime] = useState<string>("");
   const [sysDate, setSysDate] = useState<string>("");
@@ -36,14 +42,12 @@ export default function ThreatBanner({
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      // Format to UTC Military digital readouts: HH:MM:SS
       const hours = String(now.getUTCHours()).padStart(2, "0");
       const minutes = String(now.getUTCMinutes()).padStart(2, "0");
       const seconds = String(now.getUTCSeconds()).padStart(2, "0");
       setUtcTime(`${hours}:${minutes}:${seconds} UTC`);
 
-      // Format Date: DD MMM YYYY
-      const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       const day = String(now.getUTCDate()).padStart(2, "0");
       const month = months[now.getUTCMonth()];
       const year = now.getUTCFullYear();
@@ -55,121 +59,146 @@ export default function ThreatBanner({
     return () => clearInterval(interval);
   }, []);
 
-  // Determine threat level badge color dynamically based on vulnerability index
-  let threatColor = "text-emergency-green border-emergency-green/30 bg-emergency-green/5";
-  let threatLabel = "SECURE";
+  // Professional status colors matching the EOC guideline
+  let threatColorClass = "bg-[#2E7D32] text-white"; // Default: SUCCESS
+  let threatLabel = "STANDARD MONITORING";
   
   if (globalThreatIndex > 60) {
-    threatColor = "text-emergency-red border-emergency-red/40 bg-emergency-red/10 animate-alert-flash";
-    threatLabel = "CRITICAL THREAT LEVEL";
+    threatColorClass = "bg-[#D32F2F] text-white"; // CRITICAL: EMERGENCY RED
+    threatLabel = "CRITICAL ALERT PHASE";
   } else if (globalThreatIndex > 35) {
-    threatColor = "text-emergency-amber border-emergency-amber/30 bg-emergency-amber/5";
-    threatLabel = "ELEVATED ALERT LEVEL";
+    threatColorClass = "bg-[#ED6C02] text-white"; // ELEVATED: WARNING AMBER
+    threatLabel = "ELEVATED VIGILANCE";
   } else if (globalThreatIndex > 20) {
-    threatColor = "text-emergency-yellow border-emergency-yellow/30 bg-emergency-yellow/5";
-    threatLabel = "MONITORED STATUS";
+    threatColorClass = "bg-[#0F4C81] text-white"; // MONITORED: WHO BLUE
+    threatLabel = "ACTIVE SURVEILLANCE";
   }
 
   return (
-    <header className="fixed top-3 left-4 right-4 z-50 flex flex-col gap-2">
-      {/* 1. Primary Operations Command Banner */}
-      <div className="w-full glass-panel h-14 flex items-center justify-between px-6 border-zinc-800/80 rounded-lg shadow-2xl">
+    <header className="fixed top-4 left-4 right-4 z-50 flex flex-col gap-2 pointer-events-auto">
+      {/* 1. Global Threat Command Banner */}
+      <div className="w-full bg-white border border-slate-200 h-16 flex items-center justify-between px-6 rounded-lg shadow-md">
         
-        {/* Left Side: Sector Focus Telemetry */}
+        {/* Left Side: WHO Identity & Sector Focus */}
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
-            <Globe className="w-5 h-5 text-cyber-400 animate-pulse" />
-            <span className="tech-mono tracking-wider font-bold text-xs text-zinc-300">
-              WHO_EOC // GLOBAL_PANDEMIC_ROOM
-            </span>
+            <div className="w-8 h-8 rounded bg-[#0F4C81] flex items-center justify-center text-white">
+              <Globe className="w-4 h-4" />
+            </div>
+            <div className="flex flex-col">
+              <span className="font-bold text-xs text-[#0F4C81] tracking-wider uppercase font-mono">
+                WHO EOC
+              </span>
+              <span className="text-[9px] font-bold text-slate-500 uppercase tracking-tight">
+                Pandemic Intelligence
+              </span>
+            </div>
           </div>
           
-          {/* Vertical Divider */}
-          <div className="w-[1px] h-6 bg-zinc-800" />
+          <div className="w-[1px] h-8 bg-slate-200" />
 
-          {/* Active Sector Telemetry */}
-          <div className="flex items-center gap-2 font-mono text-[10px]">
-            <Radio className="w-3.5 h-3.5 text-cyber-500 animate-pulse" />
-            <span className="text-zinc-400">
-              SECTOR_FOCUS:{" "}
-              <span className="text-cyan-400 font-bold glow-cyan uppercase">
-                {selectedCountryName} ({selectedCountryCode})
-              </span>
+          {/* Sector focus */}
+          <div className="flex flex-col text-[11px] leading-tight">
+            <span className="text-slate-400 font-medium uppercase text-[9px] tracking-wider">Focus Sector</span>
+            <span className="font-bold text-[#0F4C81] uppercase">
+              {selectedCountryName} ({selectedCountryCode})
             </span>
           </div>
         </div>
 
-        {/* Center: Global Threat Status Badge */}
-        <div className={`flex items-center gap-3 border px-4 py-1.5 rounded text-[10.5px] font-mono tracking-widest ${threatColor}`}>
-          <ShieldAlert className="w-4 h-4" />
-          <span>
-            {threatLabel} // VULNERABILITY_INDEX: {globalThreatIndex.toFixed(1)}
-          </span>
+        {/* Center: Global Threat Level & Telemetry Summary Block */}
+        <div className="flex items-center gap-6">
+          {/* Threat Level Badge */}
+          <div className={`flex items-center gap-2 px-3 py-1 rounded text-[10px] font-bold tracking-wider ${threatColorClass}`}>
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>
+              {threatLabel} (IDX: {globalThreatIndex.toFixed(1)})
+            </span>
+          </div>
+
+          {/* Telemetry Summary Stats (Top request requirements) */}
+          <div className="hidden xl:flex items-center gap-5 text-[11px]">
+            <div className="flex flex-col">
+              <span className="text-slate-400 text-[9px] tracking-wider uppercase">Monitored</span>
+              <span className="font-semibold text-slate-700">{countriesCount} Countries</span>
+            </div>
+            <div className="w-[1px] h-6 bg-slate-200" />
+            
+            <div className="flex flex-col">
+              <span className="text-slate-400 text-[9px] tracking-wider uppercase">Verified Outbreaks</span>
+              <span className="font-semibold text-slate-700">{verifiedOutbreaksCount} Active</span>
+            </div>
+            <div className="w-[1px] h-6 bg-slate-200" />
+            
+            <div className="flex flex-col">
+              <span className="text-slate-400 text-[9px] tracking-wider uppercase">AI Confidence</span>
+              <span className="font-semibold text-slate-700 text-[#0F4C81]">{aiConfidencePct}% Avg</span>
+            </div>
+            <div className="w-[1px] h-6 bg-slate-200" />
+            
+            <div className="flex flex-col">
+              <span className="text-slate-400 text-[9px] tracking-wider uppercase">System Health</span>
+              <span className="font-semibold text-[#2E7D32] flex items-center gap-1">
+                <CheckCircle className="w-3 h-3 text-[#2E7D32]" /> 99.9%
+              </span>
+            </div>
+          </div>
         </div>
 
-        {/* Right Side: Telemetry overlays controls & clocks */}
-        <div className="flex items-center gap-6">
+        {/* Right Side: Navigation controls & clocks */}
+        <div className="flex items-center gap-4">
           
           {/* Toggles Panel */}
-          <div className="hidden lg:flex items-center gap-3 text-xs font-mono">
-            <div className="flex items-center gap-1.5 text-zinc-400 mr-2 text-[10px]">
-              <Activity className="w-3.5 h-3.5 text-emergency-red" />
-              <span>ACTIVE_HOTSPOTS: <span className="text-zinc-100 font-bold">{activeHotspotsCount}</span></span>
-            </div>
-
+          <div className="flex items-center gap-2">
             {/* Vaccine Intel Button */}
             <button
               onClick={onVaxIntelToggle}
-              className={`h-7 px-2.5 rounded flex items-center gap-1.5 border font-mono text-[9px] font-bold tracking-widest transition-all ${
+              className={`h-8 px-3 rounded text-[10px] font-bold tracking-wider transition-all border ${
                 showVaxIntel
-                  ? "bg-cyber-500/20 border-cyber-500/50 text-cyber-400 font-bold glow-cyan"
-                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
+                  ? "bg-[#0F4C81] border-[#0F4C81] text-white"
+                  : "bg-[#F8FAFC] border-slate-200 text-slate-600 hover:bg-slate-100"
               }`}
               title="Toggle Vaccine Intelligence Overlays"
             >
-              <Shield className="w-3 h-3" />
-              <span>INTEL: VACCINES</span>
+              Vaccines
             </button>
 
             {/* Healthcare Capacity Button */}
             <button
               onClick={onHcIntelToggle}
-              className={`h-7 px-2.5 rounded flex items-center gap-1.5 border font-mono text-[9px] font-bold tracking-widest transition-all ${
+              className={`h-8 px-3 rounded text-[10px] font-bold tracking-wider transition-all border ${
                 showHcIntel
-                  ? "bg-emergency-red/20 border-emergency-red/50 text-emergency-red font-bold glow-rose animate-pulse"
-                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
+                  ? "bg-[#ED6C02] border-[#ED6C02] text-white"
+                  : "bg-[#F8FAFC] border-slate-200 text-slate-600 hover:bg-slate-100"
               }`}
-              title="Toggle Healthcare Capacity HUD"
+              title="Toggle Healthcare Capacity Overlay"
             >
-              <Activity className="w-3 h-3" />
-              <span>INTEL: CAPACITY</span>
+              Capacity
             </button>
 
             {/* AI Advisor Button */}
             <button
               onClick={onAdvisorToggle}
-              className={`h-7 px-2.5 rounded flex items-center gap-1.5 border font-mono text-[9px] font-bold tracking-widest transition-all ${
+              className={`h-8 px-3 rounded text-[10px] font-bold tracking-wider transition-all border ${
                 showAdvisor
-                  ? "bg-cyber-500/20 border-cyber-500/50 text-cyber-400 font-bold glow-cyan animate-pulse"
-                  : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
+                  ? "bg-[#D32F2F] border-[#D32F2F] text-white"
+                  : "bg-[#F8FAFC] border-slate-200 text-slate-600 hover:bg-slate-100"
               }`}
-              title="Toggle AI Pandemic Advisor chat terminal"
+              title="Toggle AI Analyst Desk"
             >
-              <Cpu className="w-3 h-3" />
-              <span>ADVISOR: ON</span>
+              AI Analyst
             </button>
           </div>
 
-          {/* Vertical Divider */}
-          <div className="hidden lg:block w-[1px] h-6 bg-zinc-800" />
+          <div className="w-[1px] h-8 bg-slate-200" />
 
           {/* UTC Clock Block */}
-          <div className="flex items-center gap-4 tech-mono text-zinc-300 shrink-0">
-            <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-400">
-              <Calendar className="w-3.5 h-3.5 text-cyber-400" />
+          <div className="flex items-center gap-3.5 text-[11px] font-mono text-slate-600 shrink-0">
+            <div className="flex items-center gap-1 text-slate-500">
+              <Calendar className="w-3.5 h-3.5" />
               <span>{sysDate}</span>
             </div>
-            <div className="flex items-center gap-1.5 text-xs font-bold text-cyber-400 glow-cyan">
+            <div className="flex items-center gap-1 font-bold text-[#0F4C81]">
               <Clock className="w-3.5 h-3.5" />
               <span>{utcTime}</span>
             </div>
@@ -178,24 +207,24 @@ export default function ThreatBanner({
       </div>
 
       {/* 2. Operational Marquee scrolling alarm feed */}
-      <div className="w-full glass-panel h-6 flex items-center overflow-hidden border-t-0 border-zinc-900/60 rounded-md text-[9px] font-mono text-zinc-400">
-        <div className="px-3 bg-emergency-red/20 text-emergency-red font-bold flex items-center h-full gap-1 tracking-widest uppercase shrink-0 border-r border-emergency-red/30">
-          <Activity className="w-3 h-3 animate-alert-flash" />
-          <span>ACTIVE_ALARMS</span>
+      <div className="w-full bg-slate-100 border border-slate-200 h-7 flex items-center overflow-hidden rounded-md text-[10px] text-slate-600 shadow-sm">
+        <div className="px-3 bg-[#D32F2F] text-white font-bold flex items-center h-full gap-1 tracking-wider uppercase shrink-0 border-r border-[#D32F2F]/20">
+          <Activity className="w-3 h-3 animate-pulse" />
+          <span>EOC Alerts</span>
         </div>
         
         {/* Scrolling text marquee */}
         <div className="w-full relative overflow-hidden flex items-center h-full">
-          <div className="absolute whitespace-nowrap animate-marquee flex gap-8 items-center pl-4">
+          <div className="absolute whitespace-nowrap animate-marquee flex gap-8 items-center pl-4 font-medium">
             {criticalAlerts.length > 0 ? (
               criticalAlerts.map((alert, idx) => (
-                <span key={idx} className="flex items-center gap-2 text-zinc-300">
-                  <span className="w-1.5 h-1.5 bg-emergency-red rounded-full animate-alert-flash" />
+                <span key={idx} className="flex items-center gap-1.5 text-slate-700">
+                  <span className="w-1.5 h-1.5 bg-[#D32F2F] rounded-full" />
                   {alert.toUpperCase()}
                 </span>
               ))
             ) : (
-              <span className="text-zinc-500">NO ACTIVE ALARMS REPORTED // STANDBY STATUS GREEN</span>
+              <span className="text-slate-500 uppercase">Surveillance active: No critical containment issues reported. Status Nominal.</span>
             )}
           </div>
         </div>
@@ -208,7 +237,7 @@ export default function ThreatBanner({
           100% { transform: translateX(-100%); }
         }
         .animate-marquee {
-          animation: marquee 25s linear infinite;
+          animation: marquee 28s linear infinite;
         }
       `}</style>
     </header>

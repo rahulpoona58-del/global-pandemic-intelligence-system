@@ -33,7 +33,8 @@ class User(Base, AuditMixin):
     role: Mapped[str] = mapped_column(
         String(50),
         default="operator",  # administrator, analyst, operator
-        nullable=False
+        nullable=False,
+        index=True
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean(),

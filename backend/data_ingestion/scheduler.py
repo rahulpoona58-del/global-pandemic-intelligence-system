@@ -44,12 +44,12 @@ class IngestionScheduler:
             try:
                 # 1. Trigger WHO Ingestion
                 who_ingestor = WHOIngestor(db)
-                who_count = who_ingestor.process_and_save()
+                who_count = await asyncio.to_thread(who_ingestor.process_and_save)
                 logger.info(f"[-] WHO Outbreak Ingestion completed. Rows written: {who_count}")
 
                 # 2. Trigger OWID Ingestion
                 owid_ingestor = OWIDIngestor(db)
-                owid_count = owid_ingestor.process_and_save()
+                owid_count = await asyncio.to_thread(owid_ingestor.process_and_save)
                 logger.info(f"[-] OWID Vaccination Ingestion completed. Rows written: {owid_count}")
 
                 # Update operational telemetry

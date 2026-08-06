@@ -6,8 +6,10 @@ from typing import List, Optional
 import uuid
 
 from backend.database.session import get_db
-from backend.database.models import Country, RiskAssessment
+from backend.database.models import Country, RiskAssessment, User
+from backend.auth.deps import RoleChecker
 from backend.risk_engine.service import RiskAssessmentService
+from backend.services.cache import RedisCache
 
 router = APIRouter(prefix="/api/risk", tags=["Risk Assessment Engine"])
 
@@ -44,6 +46,11 @@ def get_global_risk(target_date: Optional[dt_date] = None, db: Session = Depends
         # Standard system operational date baseline
         target_date = dt_date(2026, 5, 30)
 
+    cache_key = f"risk:global:{target_date.isoformat()}"
+    cached = RedisCache.get(cache_key)
+    if cached is not None:
+        return cached
+
     # Perform join to pull country information alongside risk models
     assessments = db.query(RiskAssessment).join(
         Country, RiskAssessment.country_id == Country.id
@@ -53,16 +60,18 @@ def get_global_risk(target_date: Optional[dt_date] = None, db: Session = Depends
 
     response_list = []
     for ass in assessments:
-        response_list.append(RiskResponse(
-            id=ass.id,
-            country_code=ass.country.code,
-            country_name=ass.country.name,
-            date=ass.date,
-            overall_risk_score=ass.overall_risk_score,
-            travel_risk_score=ass.travel_risk_score,
-            healthcare_strain_score=ass.healthcare_strain_score,
-            transmission_index=ass.transmission_index
-        ))
+        response_list.append({
+            "id": str(ass.id),
+            "country_code": ass.country.code,
+            "country_name": ass.country.name,
+            "date": ass.date.isoformat(),
+            "overall_risk_score": ass.overall_risk_score,
+            "travel_risk_score": ass.travel_risk_score,
+            "healthcare_strain_score": ass.healthcare_strain_score,
+            "transmission_index": ass.transmission_index
+        })
+
+    RedisCache.set(cache_key, response_list, 300)
     return response_list
 
 
@@ -101,7 +110,11 @@ def get_country_risk_history(code: str, db: Session = Depends(get_db)):
 
 
 @router.post("/calculate", response_model=ReevaluationSummary, status_code=status.HTTP_201_CREATED)
-def trigger_risk_calculation(request: CalculateRiskRequest, db: Session = Depends(get_db)):
+def trigger_risk_calculation(
+    request: CalculateRiskRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(RoleChecker(["admin", "analyst"]))
+):
     """
     Forces immediate re-evaluation and recalculation of risk profiles for specified criteria.
     Requires operator clearance level.

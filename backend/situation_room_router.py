@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from backend.database.session import get_db
 from backend.database.models import Country, PandemicMetric, RiskAssessment, Forecast, Alert
+from backend.services.cache import RedisCache
 
 # Create router for Situation Room APIs
 router = APIRouter(tags=["EOC Situation Room APIs"])
@@ -67,6 +68,11 @@ def get_live_outbreaks(db: Session = Depends(get_db)):
     Retrieve the latest dynamic pandemic metrics (active cases, cumulative totals, R-value, threat level)
     for all global sectors. Fetches metrics from the latest available date.
     """
+    cache_key = "situation_room:outbreaks_live"
+    cached = RedisCache.get(cache_key)
+    if cached is not None:
+        return cached
+
     # Find the latest date registered in the metrics table
     latest_date_row = db.query(PandemicMetric.date).order_by(PandemicMetric.date.desc()).first()
     if not latest_date_row:
@@ -79,7 +85,7 @@ def get_live_outbreaks(db: Session = Depends(get_db)):
         PandemicMetric.date == latest_date
     ).all()
 
-    return [{
+    res = [{
         "country_id": str(m.country_id),
         "country_code": m.country.code,
         "country_name": m.country.name,
@@ -93,6 +99,9 @@ def get_live_outbreaks(db: Session = Depends(get_db)):
         "transmission_rate": m.transmission_rate,
         "threat_level": m.threat_level
     } for m in metrics]
+
+    RedisCache.set(cache_key, res, 300)
+    return res
 
 
 @router.get("/risk-scores")

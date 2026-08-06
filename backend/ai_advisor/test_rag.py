@@ -15,7 +15,7 @@ class TestRAGEngineMath(unittest.TestCase):
         # Mock database text chunks representing daily EOC logs
         self.mock_docs: List[Dict[str, Any]] = [
             {
-                "text": "Epidemiologic Log: In Brazil (BRA) on 2026-05-30, daily new cases are 59,400. Active cases are 60,000. Threat is CRITICAL.",
+                "text": "Epidemiologic Log: In Brazil (BRA) on 2026-05-30, daily new cases are 59,400. Active cases are 60,000. Threat is CRITICAL. Risk is increasing due to surge vectors.",
                 "metadata": {"type": "EPIDEMIOLOGY", "country": "BRA"}
             },
             {

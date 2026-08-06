@@ -8,6 +8,10 @@ from backend.database.models.forecast import Forecast
 from backend.database.models.alert import Alert
 from backend.database.models.mutation import Mutation
 from backend.database.models.risk_assessment import RiskAssessment
+from backend.database.models.news_report import NewsReport
+from backend.database.models.verification_result import VerificationResult
+from backend.database.models.evidence_source import EvidenceSource
+from backend.database.models.verification_history import VerificationHistory
 
 __all__ = [
     "Base",
@@ -20,4 +24,8 @@ __all__ = [
     "Alert",
     "Mutation",
     "RiskAssessment",
+    "NewsReport",
+    "VerificationResult",
+    "EvidenceSource",
+    "VerificationHistory",
 ]

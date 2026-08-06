@@ -6,8 +6,10 @@ from typing import List, Optional
 import uuid
 
 from backend.database.session import get_db
-from backend.database.models import Country, HealthcareCapacity
+from backend.database.models import Country, HealthcareCapacity, User
+from backend.auth.deps import RoleChecker
 from backend.healthcare.service import HealthcareCapacityService
+from backend.services.cache import RedisCache
 
 router = APIRouter(prefix="/api/healthcare", tags=["Healthcare Capacity Monitor"])
 
@@ -50,6 +52,11 @@ def get_global_capacity_status(
     if not target_date:
         target_date = dt_date(2026, 5, 30)
 
+    cache_key = f"healthcare:global:{target_date.isoformat()}"
+    cached = RedisCache.get(cache_key)
+    if cached is not None:
+        return cached
+
     capacity_records = db.query(HealthcareCapacity).join(
         Country, HealthcareCapacity.country_id == Country.id
     ).filter(
@@ -59,19 +66,21 @@ def get_global_capacity_status(
     response_list = []
     for rec in capacity_records:
         occupancy_rate = (rec.occupied_icu_beds / rec.total_icu_beds * 100.0) if rec.total_icu_beds > 0 else 0.0
-        response_list.append(HealthcareCapacityResponse(
-            id=rec.id,
-            country_code=rec.country.code,
-            country_name=rec.country.name,
-            date=rec.date,
-            total_icu_beds=rec.total_icu_beds,
-            occupied_icu_beds=rec.occupied_icu_beds,
-            occupancy_rate=round(occupancy_rate, 2),
-            ventilator_utilization_rate=rec.ventilator_utilization_rate,
-            ppe_supply_days=rec.ppe_supply_days,
-            healthcare_workers_infected=rec.healthcare_workers_infected,
-            hospital_stress_index=rec.hospital_stress_index
-        ))
+        response_list.append({
+            "id": str(rec.id),
+            "country_code": rec.country.code,
+            "country_name": rec.country.name,
+            "date": rec.date.isoformat(),
+            "total_icu_beds": rec.total_icu_beds,
+            "occupied_icu_beds": rec.occupied_icu_beds,
+            "occupancy_rate": round(occupancy_rate, 2),
+            "ventilator_utilization_rate": rec.ventilator_utilization_rate,
+            "ppe_supply_days": rec.ppe_supply_days,
+            "healthcare_workers_infected": rec.healthcare_workers_infected,
+            "hospital_stress_index": rec.hospital_stress_index
+        })
+
+    RedisCache.set(cache_key, response_list, 300)
     return response_list
 
 @router.get("/country/{code}", response_model=List[HealthcareCapacityResponse])
@@ -114,7 +123,8 @@ def get_country_capacity_history(
 @router.post("/update", response_model=HealthcareCapacityResponse, status_code=status.HTTP_201_CREATED)
 def update_capacity_telemetry(
     request: UpdateCapacityRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(RoleChecker(["admin", "analyst"]))
 ):
     """
     Updates or registers new healthcare capacity telemetry metrics for a given day.
