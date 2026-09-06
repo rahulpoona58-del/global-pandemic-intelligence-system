@@ -32,6 +32,12 @@ class NewsReport(Base, AuditMixin):
     url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
 
+    # Ingestion Metadata
+    retrieval_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
     # Relationships
     verification_result = relationship(
         "VerificationResult",

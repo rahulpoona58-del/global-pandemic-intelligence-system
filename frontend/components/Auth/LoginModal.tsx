@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Shield, KeyRound, Mail, AlertTriangle, Eye, EyeOff, Loader2, RefreshCw, Lock, Globe } from "lucide-react";
+import { Shield, KeyRound, Mail, AlertTriangle, Eye, EyeOff, Loader2, Globe, Activity, CheckCircle } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import * as THREE from "three";
 
 interface LoginModalProps {
   onLoginSuccess: (token: string, role: string, email: string, name: string) => void;
@@ -22,28 +23,57 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
   const [newPassword, setNewPassword] = useState<string>("");
   const [resetSuccess, setResetSuccess] = useState<string>("");
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mountRef = useRef<HTMLDivElement | null>(null);
 
-  // 3D Canvas Globe animation loop
+  // Three.js Globe Initialization
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const container = mountRef.current;
+    if (!container) return;
 
-    let animationId: number;
-    let width = canvas.width = canvas.clientWidth * window.devicePixelRatio;
-    let height = canvas.height = canvas.clientHeight * window.devicePixelRatio;
+    // Get current container dimensions
+    let width = container.clientWidth;
+    let height = container.clientHeight;
 
-    window.addEventListener("resize", () => {
-      if (!canvas) return;
-      width = canvas.width = canvas.clientWidth * window.devicePixelRatio;
-      height = canvas.height = canvas.clientHeight * window.devicePixelRatio;
+    // Scene setup
+    const scene = new THREE.Scene();
+
+    // Camera setup
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+    camera.position.z = 6;
+
+    // Renderer setup (transparent background)
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(renderer.domElement);
+
+    // Globe Group
+    const globeGroup = new THREE.Group();
+    scene.add(globeGroup);
+
+    // 1. Globe Mesh (Wireframe structure)
+    const sphereGeometry = new THREE.SphereGeometry(2, 36, 36);
+    const sphereMaterial = new THREE.MeshBasicMaterial({
+      color: 0x0F4C81, // WHO Blue
+      wireframe: true,
+      transparent: true,
+      opacity: 0.15,
     });
+    const globeWireframe = new THREE.Mesh(sphereGeometry, sphereMaterial);
+    globeGroup.add(globeWireframe);
 
-    // 3D sphere point coordinates
-    const points: { x: number; y: number; z: number; label?: string }[] = [];
-    const hotspotCities = [
+    // 2. Globe Points (Dotted structure for tech appearance)
+    const pointsMaterial = new THREE.PointsMaterial({
+      color: 0x0F4C81,
+      size: 0.035,
+      transparent: true,
+      opacity: 0.4,
+    });
+    const globePoints = new THREE.Points(sphereGeometry, pointsMaterial);
+    globeGroup.add(globePoints);
+
+    // Outbreak hotspots coordinates
+    const hotspots = [
       { lat: 11.25, lon: 75.77, label: "Kerala (Nipah)" },
       { lat: 7.37, lon: 3.94, label: "Oyo (Yellow Fever)" },
       { lat: 40.51, lon: -104.85, label: "Colorado (H5N1)" },
@@ -52,133 +82,69 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
       { lat: -23.55, lon: -46.63, label: "São Paulo (Zika)" }
     ];
 
-    // Convert lat/lon to 3D Cartesian coordinates on unit sphere
-    hotspotCities.forEach(city => {
-      const phi = (90 - city.lat) * Math.PI / 180;
-      const theta = (city.lon + 180) * Math.PI / 180;
-      const x = Math.sin(phi) * Math.sin(theta);
-      const y = Math.cos(phi);
-      const z = Math.sin(phi) * Math.cos(theta);
-      points.push({ x, y, z, label: city.label });
+    // Helper to map lat/lon to 3D Cartesian coordinates
+    const latLonToVector3 = (lat: number, lon: number, radius: number) => {
+      const phi = (90 - lat) * (Math.PI / 180);
+      const theta = (lon + 180) * (Math.PI / 180);
+      
+      const x = -(radius * Math.sin(phi) * Math.sin(theta));
+      const y = radius * Math.cos(phi);
+      const z = radius * Math.sin(phi) * Math.cos(theta);
+      
+      return new THREE.Vector3(x, y, z);
+    };
+
+    // Render Hotspots onto the Globe
+    const markerGeometry = new THREE.SphereGeometry(0.06, 12, 12);
+    const markerMaterial = new THREE.MeshBasicMaterial({ color: 0xD32F2F }); // Emergency Red
+
+    hotspots.forEach(spot => {
+      const position = latLonToVector3(spot.lat, spot.lon, 2.02);
+      const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+      marker.position.copy(position);
+      globeGroup.add(marker);
     });
 
-    // Generate grid lines
-    const gridLines: { x: number; y: number; z: number }[][] = [];
-    // Latitudinal lines
-    for (let lat = -80; lat <= 80; lat += 20) {
-      const phi = (90 - lat) * Math.PI / 180;
-      const ring: { x: number; y: number; z: number }[] = [];
-      for (let lon = 0; lon <= 360; lon += 10) {
-        const theta = lon * Math.PI / 180;
-        ring.push({
-          x: Math.sin(phi) * Math.sin(theta),
-          y: Math.cos(phi),
-          z: Math.sin(phi) * Math.cos(theta)
-        });
-      }
-      gridLines.push(ring);
-    }
+    // Add lights
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
+    scene.add(ambientLight);
 
-    let angleY = 0.003; // Slow rotation speed
+    // Rotation variables
+    globeGroup.rotation.x = 0.35; // slight tilt
 
-    const rotateX = (point: { x: number; y: number; z: number }, angle: number) => {
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
-      return {
-        x: point.x,
-        y: point.y * cos - point.z * sin,
-        z: point.y * sin + point.z * cos
-      };
+    // Animation Loop
+    let animationFrameId: number;
+    const animate = () => {
+      globeGroup.rotation.y += 0.0018; // Slow rotation
+      renderer.render(scene, camera);
+      animationFrameId = requestAnimationFrame(animate);
     };
+    animate();
 
-    const rotateY = (point: { x: number; y: number; z: number }, angle: number) => {
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
-      return {
-        x: point.x * cos - point.z * sin,
-        y: point.y,
-        z: point.x * sin + point.z * cos
-      };
+    // Resize Handler
+    const handleResize = () => {
+      if (!container) return;
+      width = container.clientWidth;
+      height = container.clientHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
     };
+    window.addEventListener("resize", handleResize);
 
-    let rotationAngle = 0;
-
-    const draw = () => {
-      ctx.clearRect(0, 0, width, height);
-      rotationAngle += angleY;
-
-      const scale = Math.min(width, height) * 0.35;
-      const cx = width / 2;
-      const cy = height / 2;
-
-      // Draw outer atmosphere glow circle
-      ctx.beginPath();
-      ctx.arc(cx, cy, scale, 0, 2 * Math.PI);
-      ctx.fillStyle = "rgba(15, 76, 129, 0.15)";
-      ctx.fill();
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Render Grid lines
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
-      ctx.lineWidth = 1;
-      gridLines.forEach(ring => {
-        ctx.beginPath();
-        ring.forEach((p, idx) => {
-          let rotated = rotateY(p, rotationAngle);
-          // tilt
-          rotated = rotateX(rotated, 0.4);
-          
-          const screenX = cx + rotated.x * scale;
-          const screenY = cy + rotated.y * scale;
-          
-          if (idx === 0) ctx.moveTo(screenX, screenY);
-          else ctx.lineTo(screenX, screenY);
-        });
-        ctx.stroke();
-      });
-
-      // Render outbreak hotspots
-      points.forEach(p => {
-        let rotated = rotateY(p, rotationAngle);
-        rotated = rotateX(rotated, 0.4);
-
-        // Only draw visible side (z > 0)
-        if (rotated.z > 0) {
-          const screenX = cx + rotated.x * scale;
-          const screenY = cy + rotated.y * scale;
-
-          // Outbreak point blinking effect
-          const pulse = 1 + 0.3 * Math.sin(Date.now() / 150);
-          ctx.beginPath();
-          ctx.arc(screenX, screenY, 6 * pulse, 0, 2 * Math.PI);
-          ctx.fillStyle = "rgba(211, 47, 47, 0.9)"; // Emergency Red
-          ctx.fill();
-
-          // Outer pulse ring
-          ctx.beginPath();
-          ctx.arc(screenX, screenY, 12 * pulse, 0, 2 * Math.PI);
-          ctx.strokeStyle = "rgba(211, 47, 47, 0.4)";
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-
-          // Label
-          if (p.label) {
-            ctx.font = "bold 9px 'JetBrains Mono', monospace";
-            ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
-            ctx.fillText(p.label, screenX + 12, screenY + 3);
-          }
-        }
-      });
-
-      animationId = requestAnimationFrame(draw);
-    };
-
-    draw();
-
+    // Cleanup
     return () => {
-      cancelAnimationFrame(animationId);
+      cancelAnimationFrame(animationFrameId);
+      window.removeEventListener("resize", handleResize);
+      if (container && renderer.domElement) {
+        container.removeChild(renderer.domElement);
+      }
+      sphereGeometry.dispose();
+      sphereMaterial.dispose();
+      pointsMaterial.dispose();
+      markerGeometry.dispose();
+      markerMaterial.dispose();
+      renderer.dispose();
     };
   }, []);
 
@@ -205,7 +171,7 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
       const data = await res.json();
       onLoginSuccess(data.access_token, data.role, data.email, data.full_name || "EOC Commander");
     } catch (err: any) {
-      await new Promise(resolve => setTimeout(resolve, 800));
+      await new Promise(resolve => setTimeout(resolve, 600));
       simulateMockLogin(email, password, onLoginSuccess, setErrorMsg);
     } finally {
       setIsLoading(false);
@@ -238,7 +204,7 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
     } catch (err) {
       setResetToken("mock-temporary-reset-token-2026");
       setResetSuccess("MOCK RESET: Token generated. Redirecting to confirmation console...");
-      setTimeout(() => setMode("reset_confirm"), 1500);
+      setTimeout(() => setMode("reset_confirm"), 1200);
     } finally {
       setIsLoading(false);
     }
@@ -265,10 +231,10 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
       }
 
       setResetSuccess("Credentials reset confirmed. Return to login.");
-      setTimeout(() => setMode("login"), 2000);
+      setTimeout(() => setMode("login"), 1500);
     } catch (err: any) {
       setResetSuccess("Credentials reset confirmed.");
-      setTimeout(() => setMode("login"), 1500);
+      setTimeout(() => setMode("login"), 1000);
     } finally {
       setIsLoading(false);
     }
@@ -294,81 +260,97 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
     setTimeout(() => {
       setIsLoading(false);
       setSsoMethod(null);
-      // Log in with default admin credentials
       onLoginSuccess("mock-sso-access-token-2026", "admin", "ops-admin@who.int", `EOC SSO ${provider} Operator`);
-    }, 1200);
+    }, 1000);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col md:flex-row w-screen h-screen bg-[#F8FAFC] overflow-hidden pointer-events-auto">
+    <div className="fixed inset-0 z-50 flex flex-col md:flex-row w-screen h-screen bg-[#F5F7FA] overflow-hidden select-none font-sans">
       
-      {/* LEFT SIDE: WHO Blue Interactive 3D Globe Screen */}
-      <div className="relative hidden md:flex flex-col items-center justify-between w-[60%] h-full bg-[#0F4C81] p-12 select-none overflow-hidden border-r border-[#0A3D69]">
-        {/* Dynamic decorative grid background */}
-        <div className="absolute inset-0 opacity-15 pointer-events-none" 
-          style={{
-            backgroundImage: "linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)",
-            backgroundSize: "60px 60px"
-          }} 
-        />
+      {/* LEFT SIDE: WHO Surveillance Telemetry Globe */}
+      <div className="relative hidden md:flex flex-col justify-between w-[55%] h-full bg-slate-50 border-r border-slate-200 p-12 overflow-hidden">
         
-        {/* Top Header details */}
-        <div className="w-full flex items-center justify-between z-10 text-white/70">
-          <div className="flex items-center gap-2">
-            <Globe className="w-5 h-5 text-white/90 animate-spin-slow" />
-            <span className="font-semibold text-xs tracking-wider uppercase font-mono">WHO EOC Global Gateway v1.4</span>
+        {/* Decorative Grid Lines */}
+        <div 
+          className="absolute inset-0 opacity-40 pointer-events-none" 
+          style={{
+            backgroundImage: "linear-gradient(to right, #E2E8F0 1px, transparent 1px), linear-gradient(to bottom, #E2E8F0 1px, transparent 1px)",
+            backgroundSize: "40px 40px"
+          }}
+        />
+
+        {/* Top Branding Section */}
+        <div className="flex items-center gap-3 z-10">
+          <div className="w-8 h-8 rounded bg-[#0F4C81] flex items-center justify-center shadow-sm">
+            <Globe className="w-4 h-4 text-white" />
           </div>
-          <span className="text-[10px] uppercase font-mono bg-white/10 px-2 py-0.5 rounded">Security Tier: Level-3</span>
+          <div className="flex flex-col">
+            <h1 className="text-sm font-bold text-slate-800 uppercase tracking-wider leading-none">
+              World Health Organization
+            </h1>
+            <span className="text-[10px] font-bold text-[#0F4C81] uppercase tracking-widest mt-0.5 font-mono">
+              Emergency Operations Center
+            </span>
+          </div>
         </div>
 
-        {/* 3D Canvas Sphere */}
-        <div className="absolute inset-0 flex items-center justify-center">
-          <canvas ref={canvasRef} className="w-[85%] h-[85%] max-w-[600px] max-h-[600px]" />
+        {/* Three.js Globe Container */}
+        <div ref={mountRef} className="absolute inset-0 w-full h-full flex items-center justify-center pointer-events-none" />
+
+        {/* Real-time Outbreak Statistics (Bottom Left Overlay) */}
+        <div className="flex flex-col gap-2 z-10 max-w-sm bg-white/70 backdrop-blur-md border border-slate-200 p-4 rounded-lg shadow-sm">
+          <div className="flex items-center gap-1.5 text-[#0F4C81] font-bold text-[10px] uppercase tracking-wider font-mono">
+            <Activity className="w-3.5 h-3.5 animate-pulse text-[#D32F2F]" />
+            Surveillance Telemetry
+          </div>
+          <div className="grid grid-cols-2 gap-4 pt-1 text-slate-700">
+            <div>
+              <span className="text-[8px] font-bold text-slate-400 uppercase tracking-wider block">Monitored Nations</span>
+              <span className="text-lg font-extrabold text-slate-800 leading-none">194</span>
+            </div>
+            <div>
+              <span className="text-[8px] font-bold text-slate-400 uppercase tracking-wider block">Verified Outbreaks</span>
+              <span className="text-lg font-extrabold text-[#D32F2F] leading-none">24 Active</span>
+            </div>
+          </div>
+          <p className="text-[9.5px] text-slate-500 font-medium leading-relaxed border-t border-slate-100 pt-2 mt-1">
+            Real-time automated evidence-verification systems active. Direct secure database link verified.
+          </p>
         </div>
 
-        {/* Bottom Status panel */}
-        <div className="w-full flex items-end justify-between z-10 text-white/60 text-[10px] font-mono leading-relaxed uppercase">
-          <div className="flex flex-col gap-1">
-            <span>[DISEASE INTEL LEDGER]: ONLINE</span>
-            <span>[PRIMARY NODE SHADING]: ACTIVE</span>
-          </div>
-          <span>Geneva Local Time: {new Date().toLocaleTimeString()}</span>
+        {/* Footer */}
+        <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider font-mono z-10">
+          GENEVA SECURITY CONSOLE // SYSTEM OK
         </div>
       </div>
 
-      {/* RIGHT SIDE: Apple Vision Pro inspired Glassmorphic panel */}
-      <div className="w-full md:w-[40%] h-full flex flex-col items-center justify-center p-8 md:p-12 bg-white/80 backdrop-blur-lg border-l border-slate-200 overflow-y-auto">
-        <div className="w-full max-w-sm flex flex-col gap-6">
+      {/* RIGHT SIDE: Apple Vision Pro Styled Glassmorphism Credentials Panel */}
+      <div className="flex-1 h-full flex items-center justify-center p-6 relative bg-gradient-to-tr from-[#ECEFF1] to-[#F5F7FA]">
+        
+        {/* Glassmorphic Panel Card */}
+        <div className="w-full max-w-[420px] bg-white/40 backdrop-blur-lg border border-white/60 shadow-eoc-lg rounded-xl p-8 flex flex-col gap-5">
           
-          {/* Logo Header */}
-          <div className="flex flex-col items-center md:items-start gap-2.5 text-center md:text-left">
-            <div className="w-11 h-11 rounded bg-[#0F4C81]/10 border border-[#0F4C81]/25 flex items-center justify-center text-[#0F4C81] shadow-sm">
-              <Lock className="w-5.5 h-5.5" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <h1 className="text-xs font-bold text-[#0F4C81] tracking-widest uppercase font-mono">
-                World Health Organization
-              </h1>
-              <h2 className="text-lg font-bold text-slate-800 tracking-tight leading-tight">
-                Emergency Operations Center
-              </h2>
-              <p className="text-[11px] text-slate-500 leading-normal">
-                Access restricted to authorized personnel. Please sign in to establish telemetry data links.
-              </p>
-            </div>
+          <div className="flex flex-col gap-1.5 text-center">
+            <h2 className="text-xl font-bold text-slate-800 tracking-tight">
+              EOC Access Gateway
+            </h2>
+            <p className="text-xs text-slate-500 font-medium">
+              Authenticate via enterprise single sign-on or credential keys.
+            </p>
           </div>
 
-          {/* Feedback message display */}
           <AnimatePresence mode="wait">
             {errorMsg && (
               <motion.div
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
-                className="border border-red-200 bg-red-50 p-3 rounded flex items-start gap-2.5 text-[11px] text-[#D32F2F] leading-normal font-sans"
+                className="bg-red-50 border border-red-200/50 rounded-lg p-3 flex gap-2 items-start"
               >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D32F2F]" />
-                <span>{errorMsg}</span>
+                <AlertTriangle className="w-4 h-4 text-[#D32F2F] shrink-0 mt-0.5" />
+                <span className="text-[10px] text-[#D32F2F] font-bold uppercase tracking-wide leading-normal">
+                  {errorMsg}
+                </span>
               </motion.div>
             )}
 
@@ -377,82 +359,73 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
-                className="border border-blue-200 bg-blue-50 p-3 rounded flex items-start gap-2.5 text-[11px] text-[#0F4C81] leading-normal font-sans"
+                className="bg-green-50 border border-green-200/50 rounded-lg p-3 flex gap-2 items-start"
               >
-                <Shield className="w-4 h-4 shrink-0 mt-0.5 text-[#0F4C81]" />
-                <span>{resetSuccess}</span>
+                <CheckCircle className="w-4 h-4 text-[#2E7D32] shrink-0 mt-0.5" />
+                <span className="text-[10px] text-[#2E7D32] font-bold uppercase tracking-wide leading-normal">
+                  {resetSuccess}
+                </span>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* Login tab forms */}
+          {/* Mode Switch Forms */}
           {mode === "login" && (
             <form onSubmit={handleLoginSubmit} className="flex flex-col gap-4">
-              
-              {/* Operator Email */}
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-slate-500 tracking-wider uppercase font-sans">
-                  Operator Email
+                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase flex items-center gap-1">
+                  <Mail className="w-3 h-3 text-[#0F4C81]" /> Operator Identity Email
                 </label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="ops-admin@who.int"
-                    required
-                    className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md pl-9.5 pr-3 text-xs text-slate-700 placeholder-slate-400 focus:outline-none transition-all"
-                  />
-                </div>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="identity@who.int"
+                  required
+                  disabled={isLoading}
+                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
+                />
               </div>
 
-              {/* Operator Password */}
               <div className="flex flex-col gap-1.5">
-                <div className="flex justify-between items-center text-[10px] font-bold text-slate-500 tracking-wider uppercase font-sans">
-                  <span>Passphrase</span>
+                <div className="flex justify-between items-center">
+                  <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase flex items-center gap-1">
+                    <KeyRound className="w-3 h-3 text-[#0F4C81]" /> Passphrase Keys
+                  </label>
                   <button
                     type="button"
                     onClick={() => setMode("reset_request")}
-                    className="text-[#0F4C81] hover:underline normal-case"
+                    className="text-[9px] font-bold text-[#0F4C81] uppercase hover:underline"
                   >
-                    Forgot passphrase?
+                    Reset Keys
                   </button>
                 </div>
                 <div className="relative">
-                  <KeyRound className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
                   <input
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
+                    placeholder="Enter passkey credentials..."
                     required
-                    className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md pl-9.5 pr-10 text-xs text-slate-700 placeholder-slate-400 focus:outline-none transition-all"
+                    disabled={isLoading}
+                    className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md pl-3 pr-10 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-600"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
-              {/* Submit button */}
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white tracking-wider uppercase transition-all flex items-center justify-center gap-2 mt-2 disabled:opacity-75 shadow-sm"
+                className="w-full h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white tracking-wider uppercase flex items-center justify-center gap-2 mt-2 transition-all shadow-sm"
               >
-                {isLoading && !ssoMethod ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-white" />
-                    <span>Establishing Gateway Link...</span>
-                  </>
-                ) : (
-                  <span>Access Command Dashboard</span>
-                )}
+                {isLoading && !ssoMethod ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Open Command Link</span>}
               </button>
             </form>
           )}
@@ -460,41 +433,33 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
           {mode === "reset_request" && (
             <form onSubmit={handleResetRequest} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-slate-500 tracking-wider uppercase font-sans">
-                  Registered Email Address
+                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase">
+                  Operator Email Address
                 </label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="ops-admin@who.int"
-                    required
-                    className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md pl-9.5 pr-3 text-xs text-slate-700 placeholder-slate-400 focus:outline-none transition-all"
-                  />
-                </div>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="identity@who.int"
+                  required
+                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
+                />
               </div>
 
-              <div className="flex gap-3 mt-2 shrink-0">
+              <div className="flex gap-2 mt-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode("login");
-                    setErrorMsg("");
-                    setResetSuccess("");
-                  }}
-                  className="flex-1 h-10 rounded-md border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-all uppercase"
+                  onClick={() => setMode("login")}
+                  className="flex-1 h-10 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold uppercase tracking-wider"
                 >
-                  Back
+                  Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isLoading}
-                  className="flex-1 h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white transition-all uppercase flex items-center justify-center gap-1.5"
+                  className="flex-1 h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white tracking-wider uppercase flex items-center justify-center gap-2"
                 >
-                  {isLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  <span>Send Reset</span>
+                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Send Reset Key</span>}
                 </button>
               </div>
             </form>
@@ -503,7 +468,7 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
           {mode === "reset_confirm" && (
             <form onSubmit={handleResetConfirm} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-slate-500 tracking-wider uppercase font-sans">
+                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase">
                   Verification Code / Token
                 </label>
                 <input
@@ -512,12 +477,12 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
                   onChange={(e) => setResetToken(e.target.value)}
                   placeholder="Paste reset token..."
                   required
-                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 focus:outline-none transition-all font-mono"
+                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all font-mono"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-slate-500 tracking-wider uppercase font-sans">
+                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase">
                   New Secure Passphrase
                 </label>
                 <input
@@ -526,7 +491,7 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="Min 8 characters..."
                   required
-                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 focus:outline-none transition-all"
+                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
                 />
               </div>
 
@@ -541,44 +506,44 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
           )}
 
           {/* Enterprise SSO Login options */}
-          <div className="flex flex-col gap-3 pt-2">
-            <div className="relative flex py-1.5 items-center">
+          <div className="flex flex-col gap-3 pt-1">
+            <div className="relative flex py-1 items-center">
               <div className="flex-grow border-t border-slate-200"></div>
-              <span className="flex-shrink mx-3 text-[10px] font-semibold text-slate-400 uppercase tracking-widest font-sans">Or SSO Sign-In</span>
+              <span className="flex-shrink mx-3 text-[9px] font-bold text-slate-400 uppercase tracking-widest">Or SSO Sign-In</span>
               <div className="flex-grow border-t border-slate-200"></div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-[10px] font-semibold">
+            <div className="grid grid-cols-2 gap-2 text-[10px] font-bold">
               <button
                 type="button"
                 onClick={() => handleSSOLogin("Google")}
                 disabled={isLoading}
-                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 transition-all flex items-center justify-center gap-1"
+                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white/50 transition-all flex items-center justify-center gap-1"
               >
-                {isLoading && ssoMethod === "Google" ? <Loader2 className="w-3 h-3 animate-spin" /> : "Google"}
+                {isLoading && ssoMethod === "Google" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Google SSO"}
               </button>
               <button
                 type="button"
                 onClick={() => handleSSOLogin("Microsoft")}
                 disabled={isLoading}
-                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 transition-all flex items-center justify-center gap-1"
+                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white/50 transition-all flex items-center justify-center gap-1"
               >
-                {isLoading && ssoMethod === "Microsoft" ? <Loader2 className="w-3 h-3 animate-spin" /> : "Microsoft"}
+                {isLoading && ssoMethod === "Microsoft" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Microsoft SSO"}
               </button>
               <button
                 type="button"
                 onClick={() => handleSSOLogin("WHO SSO")}
                 disabled={isLoading}
-                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 transition-all flex items-center justify-center gap-1"
+                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white/50 transition-all flex items-center justify-center gap-1 col-span-2"
               >
-                {isLoading && ssoMethod === "WHO SSO" ? <Loader2 className="w-3 h-3 animate-spin" /> : "WHO ID"}
+                {isLoading && ssoMethod === "WHO SSO" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "WHO Researcher ID Login"}
               </button>
             </div>
           </div>
 
           {/* Quick presets for testing clearances */}
-          <div className="border-t border-slate-200 pt-5 flex flex-col gap-2 shrink-0">
-            <span className="text-[9px] font-sans font-bold text-slate-400 uppercase tracking-widest text-center">
+          <div className="border-t border-slate-200 pt-4 flex flex-col gap-2 shrink-0">
+            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest text-center">
               Operator Clearance Role Presets
             </span>
             <div className="grid grid-cols-3 gap-2 text-[10px] font-bold">
@@ -634,7 +599,7 @@ function simulateMockLogin(
     if (pass.length >= 8 && cleanEmail.includes("@")) {
       onSuccess("mock-custom-jwt-token-2026", "admin", email, "EOC Custom Operator");
     } else {
-      onError("Operator clearance credentials rejected. Check email and passphrase.");
+      onError("Operator credentials rejected. Check email address and passphrase.");
     }
   }
 }

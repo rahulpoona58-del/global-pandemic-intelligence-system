@@ -1,0 +1,65 @@
+name: Production Readiness CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  backend-testing:
+    name: Backend Test Suite (Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository Code
+        uses: actions/checkout@v3
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev build-essential
+
+      - name: Install Python Packages
+        run: |
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install pytest httpx
+
+      - name: Run Pytest Suite
+        run: |
+          pytest
+        env:
+          JWT_SECRET_KEY: ci-test-secret-key-placeholder-2026
+          REDIS_URL: redis://localhost:6379/0
+
+  frontend-validation:
+    name: Frontend Compilation (Next.js & TypeScript)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository Code
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Node Modules
+        working-directory: frontend
+        run: npm ci --legacy-peer-deps
+
+      - name: Run TypeScript Verification
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      - name: Compile Production Build
+        working-directory: frontend
+        run: npm run build

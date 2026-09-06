@@ -5,37 +5,32 @@
 @tailwind utilities;
 
 :root {
-  --background: #F5F7FA; /* Professional light gray/blue canvas background */
-  --foreground: #1E293B; /* Slate-800 for high-contrast, premium readability */
-  --primary-blue: #0F4C81; /* WHO Royal Blue */
-  --emergency-red: #D32F2F; /* High-trust Emergency warning red */
-  --success-green: #2E7D32; /* Success health green */
-  --warning-amber: #ED6C02; /* Attention warning amber */
-  --border-color: #E2E8F0; /* Slate-200 border lines */
+  --background: #F5F7FA;
+  --foreground: #1E293B;
+  --border-color: #E2E8F0;
 }
 
 body {
   color: var(--foreground);
   background-color: var(--background);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  overflow: hidden; /* Lock viewports for operations center layout constraint */
+  overflow: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Clear, crisp operations dashboard panels */
+/* Global design system base classes */
 .eoc-panel {
-  background: #FFFFFF;
+  background-color: #FFFFFF;
   border: 1px solid var(--border-color);
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);
   border-radius: 6px;
 }
 
 .eoc-panel-active {
-  border-left: 4px solid var(--primary-blue);
+  border-left: 4px solid #0F4C81;
 }
 
-/* Professional Bloomberg/FT style typography utility */
 .tech-mono {
   font-family: 'JetBrains Mono', 'Consolas', monospace;
 }
@@ -56,12 +51,12 @@ body {
   background: #94A3B8;
 }
 
-/* Custom Mapbox GL style overrides to lock GIS look */
+/* Custom Mapbox GL style overrides */
 .mapboxgl-popup-content {
   background: #FFFFFF !important;
   color: #1E293B !important;
   border-radius: 6px !important;
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05) !important;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.02) !important;
   border: 1px solid var(--border-color) !important;
   font-family: 'Inter', sans-serif !important;
   padding: 12px 16px !important;

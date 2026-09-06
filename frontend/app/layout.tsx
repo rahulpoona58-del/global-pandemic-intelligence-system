@@ -21,9 +21,7 @@ export default function RootLayout({
         <meta charSet="utf-8" />
         <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛡️</text></svg>" />
       </head>
-      <body className="antialiased bg-[#09090b] text-[#f4f4f5] overflow-hidden select-none">
-        {/* Custom EOC CRT Monitor tactical scanline sweep */}
-        <div className="tactical-scanlines" />
+      <body className="antialiased bg-[#F5F7FA] text-slate-800 overflow-hidden select-none">
         <Providers>
           {children}
         </Providers>

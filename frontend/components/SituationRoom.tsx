@@ -379,7 +379,7 @@ export default function SituationRoom({ token }: SituationRoomProps) {
   };
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#09090b]">
+    <div className="relative w-screen h-screen overflow-hidden bg-[#F5F7FA]">
       {/* 1. TOP Threat Banner Control Deck */}
       <ThreatBanner
         selectedCountryName={activeCountryName}

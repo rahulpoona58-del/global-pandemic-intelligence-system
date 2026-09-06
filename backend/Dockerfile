@@ -22,5 +22,5 @@ COPY . /app/backend/
 # Expose port 8000
 EXPOSE 8000
 
-# Run uvicorn server from the parent /app directory
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run uvicorn server from the parent /app directory with dynamic port binding
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -1,4 +1,5 @@
 import asyncio
+import os
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
@@ -17,6 +18,7 @@ from backend.ai_advisor.router import router as chat_router
 from backend.situation_room_router import router as situation_room_router
 from backend.mutations.router import router as mutations_router
 from backend.disease_intelligence.router import router as disease_intel_router
+from backend.integration_router import router as integration_router
 
 # Configure application logging
 logging.basicConfig(level=logging.INFO)
@@ -29,14 +31,30 @@ app = FastAPI(
     version="1.0.0"
 )
 
+# Parse CORS Allowed Origins from environment variable
+CORS_ORIGINS = [
+    origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:8000").split(",") if origin.strip()
+]
+
 # Configure CORS middleware to securely bridge Next.js and FastAPI
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, specify frontend domains (e.g. http://localhost:3000)
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Inject standard security headers middleware on every API response
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none';"
+    return response
 
 # Register tactical sub-routers
 app.include_router(risk_router)
@@ -46,6 +64,7 @@ app.include_router(chat_router)
 app.include_router(situation_room_router)
 app.include_router(mutations_router)
 app.include_router(disease_intel_router)
+app.include_router(integration_router)
 
 # Persistent background scheduler task reference
 scheduler_task = None
