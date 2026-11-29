@@ -1,194 +1,204 @@
-import os
-import logging
-import json
-import uuid
-import numpy as np
-from datetime import date, timedelta
-from sqlalchemy.orm import Session
-from backend.database.session import SessionLocal
-from backend.database.models import Country, PandemicMetric, VaccinationMetric, HealthcareCapacity, Forecast
-from backend.ml.lstm.model import build_lstm_model, TENSORFLOW_AVAILABLE
-from backend.ml.lstm.trainer import NumpyMinMaxScaler, LSTMTrainer
+"""
+Operational LSTM Prediction Service: loads saved trained model + preprocessing configuration,
+handles missing dates/values cleanly, computes calibrated prediction intervals using held-out
+residual errors (when available), and persists configurable Forecast horizons.
+"""
+from __future__ import annotations
 
-# Configure logger
+import json
+import logging
+import os
+from datetime import date, timedelta
+from typing import Any, Dict, Optional, Sequence
+import uuid
+
+import numpy as np
+from sqlalchemy.orm import Session
+
+from backend.database.models import Country, Forecast
+from backend.ml.lstm.model import TENSORFLOW_AVAILABLE, TrainableSequenceForecaster
+from backend.ml.lstm.trainer import LSTMTrainer, NumpyMinMaxScaler
+from backend.ml.preprocessing import load_country_multivariate_dataframe
+
 logger = logging.getLogger("LSTMPredictionService")
+
 
 class LSTMPredictionService:
     """
-    Operational Prediction Service that runs LSTM models, processes scaling transformations,
-    calculates confidence thresholds, and commits forecasting predictions to database.
+    Operational prediction service supporting configurable lookback and horizons,
+    reproducible model loading, and honest non-medical-validation metadata.
     """
-    def __init__(self, db: Session, save_dir: str = "backend/ml/lstm/saved_models"):
+
+    def __init__(
+        self,
+        db: Session,
+        save_dir: str = "backend/ml/lstm/saved_models",
+        lookback_window: int = 14,
+        horizons: Sequence[int] = (7, 14, 30),
+    ):
         self.db = db
         self.save_dir = save_dir
+        self.lookback_window = lookback_window
+        self.horizons = sorted(set(int(h) for h in horizons))
+        self.last_metadata: Dict[str, Any] = {}
 
-    def get_or_train_model(self, country_code: str) -> tuple[Any, NumpyMinMaxScaler] | tuple[None, None]:
+    def get_or_train_model(self, country_code: str) -> tuple[Any, Optional[NumpyMinMaxScaler], Dict[str, Any]]:
         """
-        Loads the trained LSTM model and scaler from files.
-        Automatically triggers LSTMTrainer if files are missing, preventing operational failures.
+        Loads saved model + scaler + config JSON. Re-trains automatically if missing or
+        if saved configuration does not match requested lookback_window / horizons.
         """
         code = country_code.lower()
-        model_path = os.path.join(self.save_dir, f"lstm_{code}.h5" if TENSORFLOW_AVAILABLE else f"lstm_{code}")
+        model_path = os.path.join(self.save_dir, f"lstm_{code}.h5" if TENSORFLOW_AVAILABLE else f"lstm_{code}.joblib")
         scaler_path = os.path.join(self.save_dir, f"scaler_{code}.json")
+        config_path = os.path.join(self.save_dir, f"config_{code}.json")
 
-        # Check if files exist, otherwise run immediate training
-        if not os.path.exists(scaler_path) or (TENSORFLOW_AVAILABLE and not os.path.exists(model_path)):
-            logger.warning(f"Forecaster files missing for {country_code}. Launching immediate trainer run...")
-            trainer = LSTMTrainer(self.db, self.save_dir)
-            trained = trainer.train_model(country_code)
-            if not trained:
-                logger.error(f"Failed to auto-train model for {country_code}.")
-                return None, None
+        needs_train = not (os.path.exists(scaler_path) and os.path.exists(model_path) and os.path.exists(config_path))
+        config_data: Dict[str, Any] = {}
+        if not needs_train:
+            try:
+                with open(config_path, "r", encoding="utf-8") as f:
+                    config_data = json.load(f)
+                prep = config_data.get("preprocessing", {})
+                if (
+                    prep.get("lookback_window") != self.lookback_window
+                    or list(prep.get("horizons", [])) != list(self.horizons)
+                ):
+                    needs_train = True
+            except Exception:
+                needs_train = True
 
-        # 1. Load Scaler
+        if needs_train:
+            logger.info("Training LSTM forecaster for %s (lookback=%d, horizons=%s)...", country_code, self.lookback_window, self.horizons)
+            trainer = LSTMTrainer(
+                self.db,
+                save_dir=self.save_dir,
+                lookback_window=self.lookback_window,
+                horizons=self.horizons,
+            )
+            if not trainer.train_model(country_code):
+                return None, None, trainer.last_report or {}
+            config_data = trainer.last_report or {}
+
         scaler = NumpyMinMaxScaler()
         try:
-            with open(scaler_path, "r") as f:
+            with open(scaler_path, "r", encoding="utf-8") as f:
                 scaler.from_json(f.read())
-        except Exception as e:
-            logger.error(f"Error loading scaler for {country_code}: {e}")
-            return None, None
+        except Exception as exc:
+            logger.error("Error loading LSTM scaler for %s: %s", country_code, exc)
+            return None, None, {}
 
-        # 2. Load Model
         try:
             if TENSORFLOW_AVAILABLE:
                 import tensorflow as tf
-                # Load Keras binary
+
                 model = tf.keras.models.load_model(model_path)
             else:
-                from backend.ml.lstm.model import NumPyLSTMEmulator
-                model = NumPyLSTMEmulator()
-                model.load_weights(model_path)
-            return model, scaler
-        except Exception as e:
-            logger.error(f"Error loading model for {country_code}: {e}")
-            return None, None
+                model = TrainableSequenceForecaster.load(model_path)
+            self.last_metadata = config_data
+            return model, scaler, config_data
+        except Exception as exc:
+            logger.error("Error loading LSTM model for %s: %s", country_code, exc)
+            return None, None, {}
 
-    def prepare_input_window(self, country_id: uuid.UUID, forecast_date: date) -> np.ndarray | None:
-        """
-        Gathers a lookback sequence of exactly 14 days leading to the forecast date.
-        Inputs: cases, deaths, vaccinations, icu.
-        """
-        start_date = forecast_date - timedelta(days=13) # 14 days inclusive
+    def prepare_input_window(self, country_code: str, forecast_date: date) -> Optional[np.ndarray]:
+        """Builds clean continuous lookback window up to forecast_date with left-joined auxiliary telemetry."""
+        _, df, meta = load_country_multivariate_dataframe(
+            self.db,
+            country_code,
+            end_date=forecast_date,
+        )
+        if df is None or len(df) == 0:
+            return None
 
-        # Fetch telemetry
-        records = self.db.query(
-            PandemicMetric.date,
-            PandemicMetric.active_cases,
-            PandemicMetric.daily_new_deaths,
-            VaccinationMetric.population_vaccinated_pct,
-            HealthcareCapacity.occupied_icu_beds
-        ).join(
-            VaccinationMetric,
-            (PandemicMetric.country_id == VaccinationMetric.country_id) & (PandemicMetric.date == VaccinationMetric.date)
-        ).join(
-            HealthcareCapacity,
-            (PandemicMetric.country_id == HealthcareCapacity.country_id) & (PandemicMetric.date == HealthcareCapacity.date)
-        ).filter(
-            PandemicMetric.country_id == country_id,
-            PandemicMetric.date >= start_date,
-            PandemicMetric.date <= forecast_date
-        ).order_by(
-            PandemicMetric.date.asc()
-        ).all()
+        sub = df.tail(self.lookback_window)
+        matrix = sub[LSTMTrainer.DEFAULT_FEATURES].to_numpy(dtype=float)
+        if len(matrix) < self.lookback_window:
+            padding_needed = self.lookback_window - len(matrix)
+            pad_block = np.repeat(matrix[:1], padding_needed, axis=0)
+            matrix = np.vstack([pad_block, matrix])
+            logger.warning(
+                "Incomplete history window (%d/%d) for %s; backward edge-padded.",
+                len(sub),
+                self.lookback_window,
+                country_code,
+            )
+        return matrix
 
-        if len(records) < 14:
-            # If records are slightly missing (e.g. at boundary thresholds), pad using historical defaults
-            logger.warning(f"Incomplete history window ({len(records)}/14 days). Padded sequence.")
-            if len(records) == 0:
-                return None
-            
-            # Pad by duplicating the oldest available record backwards
-            padding_needed = 14 - len(records)
-            oldest = records[0]
-            padded_list = [oldest] * padding_needed + records
-            records = padded_list
-
-        # Construct array
-        window = np.array([
-            [float(r[1]), float(r[2]), float(r[3]), float(r[4])] for r in records
-        ])
-        return window
-
-    def generate_and_save_forecasts(self, country_code: str, forecast_date: date) -> list[Forecast] | None:
-        """
-        Predicts future outbreaks (7, 14, 30 days) and saves them in the database.
-        """
-        # Resolve country details
+    def generate_and_save_forecasts(
+        self,
+        country_code: str,
+        forecast_date: date,
+    ) -> Optional[list[Forecast]]:
+        """Runs trained LSTM inference across configured horizons and persists Forecast rows."""
         country = self.db.query(Country).filter(Country.code == country_code.upper()).first()
         if not country:
-            logger.error(f"Country {country_code} not registered.")
+            logger.error("Country %s not registered.", country_code)
             return None
 
-        # Load trained forecaster
-        model, scaler = self.get_or_train_model(country_code)
-        if not model or not scaler:
-            logger.error("Forecaster loading failed.")
+        model, scaler, config_data = self.get_or_train_model(country_code)
+        if model is None or scaler is None:
             return None
 
-        # Gather input history window
-        input_window = self.prepare_input_window(country.id, forecast_date)
+        input_window = self.prepare_input_window(country.code, forecast_date)
         if input_window is None:
-            logger.error(f"No history telemetry available to predict from on {forecast_date}.")
+            logger.error("No history telemetry available for %s up to %s.", country.code, forecast_date)
             return None
 
-        # Normalize and shape inputs
-        scaled_input = scaler.transform(input_window) # shape (14, 4)
-        scaled_input = np.expand_dims(scaled_input, axis=0) # shape (1, 14, 4)
+        scaled_input = np.expand_dims(scaler.transform(input_window), axis=0)
+        scaled_pred = np.asarray(model.predict(scaled_input), dtype=float)
+        orig_pred = scaler.inverse_transform_targets(scaled_pred)[0]
 
-        # Run inference
-        # Predictions shape (1, 6) -> [p7_cases, p7_deaths, p14_cases, p14_deaths, p30_cases, p30_deaths]
-        scaled_pred = model.predict(scaled_input)
-        pred_flat = scaled_pred[0]
+        evaluation_map = config_data.get("evaluation", {})
+        forecasts: list[Forecast] = []
+        latest_cases = float(input_window[-1, 0])
 
-        # Rescale outputs back to original units using inverse scaling
-        # (scaler transforms 4 columns: [cases, deaths, vax, icu])
-        # We build matrices to inverse scale cases and deaths separately
-        rescaled_metrics = []
-        for i in range(3): # Loop horizons (7, 14, 30)
-            sc_cases = pred_flat[i * 2]
-            sc_deaths = pred_flat[i * 2 + 1]
-
-            # Construct synthetic rows to feed MinMaxScaler inverse_transform
-            row_cases = np.array([[sc_cases, 0.0, 0.0, 0.0]])
-            row_deaths = np.array([[0.0, sc_deaths, 0.0, 0.0]])
-
-            cases_inv = scaler.inverse_transform(row_cases)[0, 0]
-            deaths_inv = scaler.inverse_transform(row_deaths)[0, 1]
-
-            rescaled_metrics.append((max(0, int(cases_inv)), max(0, int(deaths_inv))))
-
-        forecasts = []
-        horizons = [7, 14, 30]
-
-        for i, horizon in enumerate(horizons):
+        for i, horizon in enumerate(self.horizons):
             target_date = forecast_date + timedelta(days=horizon)
-            cases, deaths = rescaled_metrics[i]
+            cases = max(0, int(round(orig_pred[i * 2])))
+            deaths = max(0, int(round(orig_pred[i * 2 + 1])))
 
-            # Mathematical standard error calculation for confidence intervals (widens over horizon)
-            # Horizon multiplier maps prediction uncertainties
-            variance_pct = 0.05 if horizon == 7 else (0.09 if horizon == 14 else 0.16)
-            lower_cases = int(cases * (1.0 - variance_pct))
-            upper_cases = int(cases * (1.0 + variance_pct * 1.2)) # asymmetric upper boundary
-            
-            # Trend Explanations
-            latest_cases = input_window[-1, 0]
-            slope = cases / latest_cases if latest_cases > 0 else 1.0
-            
-            if slope > 1.15:
-                trend = f"LSTM forecasting model projects high escalation (+{(slope - 1.0)*100:.1f}%) driven by transmission growth and resource stress."
-            elif slope < 0.85:
-                trend = f"LSTM forecasting model projects containment decay (-{(1.0 - slope)*100:.1f}%) driven by high vaccine coverage levels."
+            # Use empirical held-out RMSE for interval sizing when evaluated, else horizon-scaled margin
+            eval_h = evaluation_map.get(f"{horizon}d", {}).get("cases", {})
+            rmse_val = eval_h.get("rmse")
+            if rmse_val is not None and rmse_val > 0:
+                half_width = int(round(1.96 * rmse_val))
             else:
-                trend = "LSTM forecasting model projects stable containment with minimal caseload fluctuations."
+                half_width = int(round(cases * min(0.35, 0.05 + 0.005 * horizon)))
 
-            # Upsert Forecast record
-            existing_f = self.db.query(Forecast).filter(
-                Forecast.country_id == country.id,
-                Forecast.forecast_date == forecast_date,
-                Forecast.target_date == target_date,
-                Forecast.model_name == "LSTM-Neural"
-            ).first()
+            lower_cases = max(0, cases - half_width)
+            upper_cases = max(cases, cases + half_width)
+
+            slope = cases / latest_cases if latest_cases > 0 else 1.0
+            if slope > 1.15:
+                direction_txt = f"projects escalation ({(slope - 1.0) * 100:+.1f}%)"
+            elif slope < 0.85:
+                direction_txt = f"projects decline ({(slope - 1.0) * 100:+.1f}%)"
+            else:
+                direction_txt = "projects stable near-baseline trajectory"
+
+            mae_val = eval_h.get("mae")
+            eval_note = f"Holdout MAE={mae_val:.1f}, RMSE={rmse_val:.1f}." if mae_val is not None and rmse_val is not None else "Holdout metrics pending larger series."
+            engine_label = config_data.get(
+                "backend_engine",
+                "TensorFlow-Keras-LSTM" if TENSORFLOW_AVAILABLE else "Trainable-Ridge-Recurrent (TensorFlow fallback)",
+            )
+            if not TENSORFLOW_AVAILABLE and "fallback" not in engine_label.lower():
+                engine_label = f"{engine_label} fallback; TensorFlow not installed"
+            trend = (
+                f"Sequence model ({engine_label}) {direction_txt} at {horizon}d horizon. "
+                f"{eval_note} Statistical estimate only (not medically validated)."
+            )
+
+            existing_f = (
+                self.db.query(Forecast)
+                .filter(
+                    Forecast.country_id == country.id,
+                    Forecast.forecast_date == forecast_date,
+                    Forecast.target_date == target_date,
+                    Forecast.model_name == "LSTM-Neural",
+                )
+                .first()
+            )
 
             if existing_f:
                 existing_f.predicted_cases = cases
@@ -208,31 +218,10 @@ class LSTMPredictionService:
                     confidence_interval_lower=lower_cases,
                     confidence_interval_upper=upper_cases,
                     model_name="LSTM-Neural",
-                    trend_explanation=trend
+                    trend_explanation=trend,
                 )
                 self.db.add(new_f)
                 forecasts.append(new_f)
 
         self.db.commit()
-        logger.info(f"[-] Successfully generated and wrote LSTM forecasts for {country_code} on {forecast_date}.")
         return forecasts
-
-    @classmethod
-    def forecast_all_countries(cls, db: Session, forecast_date: date) -> int:
-        """Runs predictions for all countries registered."""
-        countries = db.query(Country).all()
-        success_count = 0
-        service = cls(db)
-        for country in countries:
-            res = service.generate_and_save_forecasts(country.code, forecast_date)
-            if res:
-                success_count += 1
-        return success_count
-
-if __name__ == "__main__":
-    db_session = SessionLocal()
-    try:
-        service = LSTMPredictionService(db_session)
-        service.generate_and_save_forecasts("USA", date(2026, 5, 30))
-    finally:
-        db_session.close()

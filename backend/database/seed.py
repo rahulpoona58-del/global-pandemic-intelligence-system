@@ -2,6 +2,7 @@ import uuid
 import sys
 import os
 from datetime import date, datetime, timedelta, timezone
+from typing import Dict, List, Optional
 
 # Ensure project path is accessible
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -12,14 +13,12 @@ from backend.database.models import (
     Base, User, Country, PandemicMetric, VaccinationMetric,
     HealthcareCapacity, Forecast, Alert, Mutation, RiskAssessment
 )
+from backend.auth.security import get_password_hash
 
-# A simple password hashing replacement if passlib is not loaded,
-# but for database seed, we write a standard SHA-256 fallback to ensure reliability.
-import hashlib
 
 def hash_password(password: str) -> str:
-    """Helper to generate a SHA-256 hashed password string."""
-    return hashlib.sha256(password.encode('utf-8')).hexdigest()
+    """Generates a bcrypt-compatible hashed password using the auth security helper."""
+    return get_password_hash(password)
 
 # Initial countries dataset with geocodes
 INITIAL_COUNTRIES = [
@@ -33,29 +32,58 @@ INITIAL_COUNTRIES = [
     {"code": "AUS", "name": "Australia", "latitude": -25.2744, "longitude": 133.7751, "population": 25000000, "region": "Western Pacific"},
 ]
 
-def seed_database(db: Session) -> None:
-    print("[+] Seeding Operations User...")
-    users_to_seed = [
-        {"email": "rahulpoona58@gmail.com", "password": "passwordrahul@2005", "name": "WHO Chief Operations Director", "role": "administrator"},
-        {"email": "ops-admin@who.int", "password": "WHOGlobalOps2026", "name": "WHO Chief Operations Director", "role": "administrator"},
-        {"email": "ops-analyst@who.int", "password": "AnalystOps2026", "name": "Lead EOC Telemetry Analyst", "role": "analyst"},
-        {"email": "ops-researcher@who.int", "password": "ResearcherOps2026", "name": "WHO Pathogen Researcher", "role": "researcher"},
+def _load_env_operator_accounts() -> List[Dict[str, str]]:
+    """
+    Loads operator accounts strictly from environment variables so no plaintext
+    credentials or personal emails are hardcoded in repository source code.
+    """
+    env_mode = os.getenv("ENVIRONMENT", "development").strip().lower()
+    is_prod = env_mode in {"production", "prod"}
+
+    specs = [
+        ("SEED_ADMIN_EMAIL", "SEED_ADMIN_PASSWORD", None if is_prod else "ops-admin@who.int", "WHO Chief Operations Director", "administrator"),
+        ("SEED_ANALYST_EMAIL", "SEED_ANALYST_PASSWORD", None if is_prod else "ops-analyst@who.int", "Lead EOC Telemetry Analyst", "analyst"),
+        ("SEED_RESEARCHER_EMAIL", "SEED_RESEARCHER_PASSWORD", None if is_prod else "ops-researcher@who.int", "WHO Pathogen Researcher", "researcher"),
     ]
+    accounts: List[Dict[str, str]] = []
+    for email_var, pass_var, default_email, name, role in specs:
+        email = (os.getenv(email_var) or default_email or "").strip().lower()
+        password = os.getenv(pass_var) or ""
+        if email and password:
+            accounts.append({"email": email, "password": password, "name": name, "role": role})
+    return accounts
+
+
+def seed_database(
+    db: Session,
+    force_reset: bool = False,
+    operator_accounts: Optional[List[Dict[str, str]]] = None,
+) -> None:
+    print("[+] Seeding Operations User registry...")
+    users_to_seed = operator_accounts if operator_accounts is not None else _load_env_operator_accounts()
+    if not users_to_seed:
+        print("    - No SEED_*_PASSWORD environment variables configured; skipping operator account creation.")
+
     for u_data in users_to_seed:
-        existing_user = db.query(User).filter(User.email == u_data["email"]).first()
+        email = u_data["email"].strip().lower()
+        existing_user = db.query(User).filter(User.email == email).first()
         if not existing_user:
             user_obj = User(
                 id=uuid.uuid4(),
-                email=u_data["email"],
+                email=email,
                 hashed_password=hash_password(u_data["password"]),
                 full_name=u_data["name"],
                 role=u_data["role"],
-                is_active=True
+                is_active=True,
             )
             db.add(user_obj)
-            print(f"    - Created operator: {u_data['email']}")
+            print(f"    - Created operator ({u_data['role']}): {email}")
         else:
-            print(f"    - Operator {u_data['email']} already seeded.")
+            if force_reset or not existing_user.hashed_password.startswith(("$2a$", "$2b$", "$2y$", "sha256:")):
+                existing_user.hashed_password = hash_password(u_data["password"])
+                print(f"    - Updated operator credentials hash ({u_data['role']}): {email}")
+            else:
+                print(f"    - Operator already seeded: {email}")
 
     print("[+] Seeding Countries registry...")
     country_map = {}
@@ -94,7 +122,14 @@ def seed_database(db: Session) -> None:
         "AUS": {"cases_init": 1500, "growth": 0.992, "icu_beds": 4500, "vax_init_pct": 81.2},
     }
 
-    # Clean existing details to prevent duplication in successive seeds
+    # Preserve existing production/telemetry records unless force_reset is explicitly requested
+    has_existing_metrics = db.query(PandemicMetric).first() is not None
+    if has_existing_metrics and not force_reset:
+        db.commit()
+        print("[+] Existing telemetry metrics detected; skipping destructive seed overwrite.")
+        return
+
+    # Clean existing details only when explicitly resetting or empty
     db.query(PandemicMetric).delete()
     db.query(VaccinationMetric).delete()
     db.query(HealthcareCapacity).delete()

@@ -20,6 +20,7 @@ from backend.database.models.claim import Claim
 from backend.database.models.evidence_link import EvidenceLink
 from backend.database.models.simulation_run import SimulationRun
 from backend.database.models.investigation import Investigation
+from backend.database.models.public_health_record import PublicHealthRecord
 
 __all__ = [
     "Base",
@@ -44,5 +45,6 @@ __all__ = [
     "EvidenceLink",
     "SimulationRun",
     "Investigation",
+    "PublicHealthRecord",
 ]
 

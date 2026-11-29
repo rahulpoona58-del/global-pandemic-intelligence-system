@@ -1,379 +1,524 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { Globe, ShieldAlert, Crosshair, ZoomIn, ZoomOut } from "lucide-react";
-import mapboxgl from "mapbox-gl";
-import "mapbox-gl/dist/mapbox-gl.css";
+import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
+import { Globe, Layers, Minus, Plus, RotateCcw, ShieldAlert } from "lucide-react";
+import type { CountryRecord } from "@/lib/api";
 
 interface WorldMapProps {
+  countries?: CountryRecord[];
   selectedCountryCode: string;
   onCountrySelect: (code: string) => void;
-  countryThreatLevels: Record<string, string>; // "LOW" | "ELEVATED" | "HIGH" | "CRITICAL"
+  countryThreatLevels: Record<string, string>;
   countryActiveCases: Record<string, number>;
+  countryRiskScores?: Record<string, number>;
+  threatFilter?: string;
+  isLoading?: boolean;
 }
 
-interface CountryCoordinate {
-  code: string;
-  name: string;
-  lat: number;
-  lng: number;
-  x?: number; // Mercator projected fallback positions
-  y?: number;
+type MapMetricMode = "ACTIVE_CASES" | "RISK_SCORE";
+
+// Simplified coarse continental outlines (lon, lat) in degrees for dark navy EOC command backdrop
+const CONTINENT_POLYGONS: Array<Array<[number, number]>> = [
+  // North America
+  [[-168, 65], [-160, 71], [-135, 69], [-125, 72], [-95, 74], [-78, 70], [-64, 62], [-54, 52], [-66, 44], [-75, 35], [-81, 25], [-89, 21], [-84, 10], [-78, 8], [-85, 11], [-94, 15], [-105, 19], [-112, 24], [-117, 32], [-124, 41], [-125, 49], [-135, 57], [-152, 60], [-165, 61]],
+  // South America
+  [[-80, 10], [-72, 12], [-62, 10], [-50, 1], [-35, -6], [-38, -15], [-42, -23], [-53, -34], [-64, -42], [-68, -54], [-74, -52], [-73, -40], [-71, -30], [-70, -18], [-77, -12], [-81, -5], [-79, 2]],
+  // Europe
+  [[-9, 37], [-9, 43], [-2, 44], [-4, 48], [2, 51], [8, 54], [9, 58], [5, 61], [15, 69], [28, 71], [42, 68], [56, 68], [58, 52], [44, 44], [36, 45], [29, 41], [23, 38], [18, 40], [12, 44], [7, 44], [3, 42], [-5, 36]],
+  // UK & Ireland
+  [[-6, 50], [-5, 58], [-1, 58], [1, 52]],
+  // Africa
+  [[-17, 15], [-13, 28], [-6, 36], [10, 37], [12, 33], [25, 32], [33, 31], [43, 12], [51, 12], [44, 2], [40, -11], [35, -24], [28, -33], [18, -35], [14, -22], [12, -12], [9, 4], [2, 6], [-8, 5], [-16, 11]],
+  // Asia
+  [[27, 41], [36, 36], [35, 30], [43, 13], [59, 22], [62, 25], [68, 23], [77, 8], [81, 16], [89, 22], [97, 16], [103, 2], [109, 12], [108, 21], [121, 24], [122, 32], [119, 39], [128, 36], [132, 43], [141, 53], [160, 60], [176, 66], [160, 70], [128, 73], [104, 77], [74, 72], [60, 69], [58, 52], [48, 46], [40, 42]],
+  // Japan
+  [[130, 32], [136, 34], [141, 38], [145, 44], [140, 43], [135, 36]],
+  // Indonesia / SE Asia islands
+  [[96, 5], [105, -6], [114, -8], [106, -3]],
+  [[110, 1], [117, 6], [118, -2], [112, -3]],
+  // Australia
+  [[114, -22], [123, -16], [131, -12], [137, -15], [142, -11], [150, -22], [153, -29], [148, -38], [139, -36], [131, -32], [121, -34], [115, -34], [113, -26]],
+  // Greenland
+  [[-52, 60], [-42, 60], [-20, 74], [-28, 82], [-58, 80], [-66, 72]],
+];
+
+function getThreatColor(threatLevel: string, riskScore?: number): string {
+  const level = (threatLevel || "").toUpperCase();
+  if (level === "CRITICAL" || (riskScore !== undefined && riskScore >= 75)) return "#F43F5E"; // rose-500
+  if (level === "HIGH" || (riskScore !== undefined && riskScore >= 55)) return "#F59E0B"; // amber-500
+  if (level === "ELEVATED" || (riskScore !== undefined && riskScore >= 35)) return "#06B6D4"; // cyan-500
+  return "#10B981"; // emerald-500
 }
-
-const COUNTRY_COORDINATES: CountryCoordinate[] = [
-  { code: "USA", name: "United States", lat: 37.0902, lng: -95.7129 },
-  { code: "IND", name: "India", lat: 20.5937, lng: 78.9629 },
-  { code: "GBR", name: "United Kingdom", lat: 55.3781, lng: -3.4360 },
-  { code: "DEU", name: "Germany", lat: 51.1657, lng: 10.4515 },
-  { code: "CHN", name: "China", lat: 35.8617, lng: 104.1954 },
-  { code: "BRA", name: "Brazil", lat: -14.2350, lng: -51.9253 },
-  { code: "JPN", name: "Japan", lat: 36.2048, lng: 138.2529 },
-  { code: "AUS", name: "Australia", lat: -25.2744, lng: 133.7751 },
-];
-
-const TRANSMISSION_VECTORS = [
-  { from: "CHN", to: "USA" },
-  { from: "IND", to: "GBR" },
-  { from: "BRA", to: "DEU" },
-  { from: "BRA", to: "USA" },
-  { from: "IND", to: "JPN" },
-  { from: "CHN", to: "AUS" },
-];
 
 export default function WorldMap({
+  countries = [],
   selectedCountryCode,
   onCountrySelect,
   countryThreatLevels,
-  countryActiveCases
+  countryActiveCases,
+  countryRiskScores = {},
+  threatFilter = "ALL",
+  isLoading = false,
 }: WorldMapProps) {
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [hoveredCode, setHoveredCode] = useState<string | null>(null);
-  const [isMapboxLoaded, setIsMapboxLoaded] = useState<boolean>(false);
-  const [zoomLevel, setZoomLevel] = useState<number>(1.0);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<any>(null);
 
-  // Projection math for the high-end fallback canvas GIS map
-  const getScreenCoordinates = (lat: number, lng: number, width: number, height: number) => {
-    const x = (lng + 180) * (width / 360);
-    const latRad = (lat * Math.PI) / 180;
-    const mercN = Math.log(Math.tan(Math.PI / 4 + latRad / 2));
-    const y = height / 2 - (width * mercN) / (2 * Math.PI);
-    
-    // Applying zoom adjustments
-    const mapScale = 0.85 * zoomLevel;
-    const scaledX = (x - width / 2) * mapScale + width / 2;
-    const scaledY = (y - height / 2) * mapScale + height / 2 + 10;
+  const [metricMode, setMetricMode] = useState<MapMetricMode>("ACTIVE_CASES");
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [hoveredCountry, setHoveredCountry] = useState<{
+    code: string;
+    name: string;
+    cases: number;
+    riskScore: number | null;
+    threat: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [pulsePhase, setPulsePhase] = useState<number>(0);
 
-    return { x: scaledX, y: scaledY };
-  };
+  const hasMapboxToken =
+    typeof process !== "undefined" &&
+    Boolean(process.env.NEXT_PUBLIC_MAPBOX_TOKEN && process.env.NEXT_PUBLIC_MAPBOX_TOKEN.startsWith("pk."));
 
-  // 1. Try mounting Mapbox GL Map
+  const visibleCountries = useMemo(() => {
+    return countries.filter((c) => {
+      if (threatFilter === "ALL") return true;
+      const lvl = (countryThreatLevels[c.code] || "LOW").toUpperCase();
+      return lvl === threatFilter.toUpperCase();
+    });
+  }, [countries, threatFilter, countryThreatLevels]);
+
+  const maxCases = useMemo(() => {
+    const vals = visibleCountries.map((c) => countryActiveCases[c.code] || 0);
+    return Math.max(1000, ...vals);
+  }, [visibleCountries, countryActiveCases]);
+
+  // Subtle radar pulse animation for elevated/critical zones
   useEffect(() => {
-    if (!mapContainerRef.current) return;
-    
-    // Fallback if token is unset or fails
-    const token = process.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN;
-    if (!token) {
-      setIsMapboxLoaded(false);
-      return;
-    }
+    let raf: number;
+    let last = performance.now();
+    const tick = (now: number) => {
+      if (now - last > 55) {
+        setPulsePhase((p) => (p + 0.08) % (Math.PI * 2));
+        last = now;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
-    mapboxgl.accessToken = token;
-    
-    try {
-      const map = new mapboxgl.Map({
-        container: mapContainerRef.current,
-        style: "mapbox://styles/mapbox/light-v11", // Professional GIS light style
-        center: [10.0, 30.0],
-        zoom: 1.5,
-        projection: "globe"
-      });
+  // Optional Mapbox Dark GL mode if user provides a real token
+  useEffect(() => {
+    if (!hasMapboxToken || !mapContainerRef.current) return;
+    let cancelled = false;
 
-      map.on("load", () => {
-        setIsMapboxLoaded(true);
-        
-        // Add coordinates as markers/sources
-        COUNTRY_COORDINATES.forEach(country => {
-          const el = document.createElement("div");
-          el.className = "custom-mapbox-marker";
-          el.style.width = "16px";
-          el.style.height = "16px";
-          el.style.borderRadius = "50%";
-          
-          const cases = countryActiveCases[country.code] || 0;
-          const threat = countryThreatLevels[country.code] || "LOW";
-          let color = "#2E7D32"; // Success green
-          if (threat === "CRITICAL") color = "#D32F2F"; // Emergency red
-          else if (threat === "HIGH") color = "#ED6C02"; // Warning orange
+    const initMapbox = async () => {
+      try {
+        const mapboxgl = (await import("mapbox-gl")).default;
+        mapboxgl.accessToken = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || "";
+        if (cancelled || !mapContainerRef.current) return;
 
-          el.style.backgroundColor = color;
-          el.style.border = "2px solid white";
-          el.style.boxShadow = "0 2px 4px rgba(0,0,0,0.15)";
-          el.style.cursor = "pointer";
-
-          el.addEventListener("click", () => {
-            onCountrySelect(country.code);
-          });
-
-          new mapboxgl.Marker(el)
-            .setLngLat([country.lng, country.lat])
-            .setPopup(
-              new mapboxgl.Popup({ offset: 10 }).setHTML(
-                `<div class="text-xs">
-                  <h3 class="font-bold text-slate-800">${country.name}</h3>
-                  <p class="text-slate-500 font-medium">Cases: ${cases.toLocaleString()}</p>
-                  <p class="text-slate-400 font-medium font-mono text-[9px]">Threat: ${threat}</p>
-                 </div>`
-              )
-            )
-            .addTo(map);
+        const map = new mapboxgl.Map({
+          container: mapContainerRef.current,
+          style: "mapbox://styles/mapbox/dark-v11",
+          center: [12, 20],
+          zoom: 1.5,
+          projection: "naturalEarth" as any,
         });
-      });
+        mapInstanceRef.current = map;
 
-      return () => map.remove();
-    } catch (e) {
-      console.warn("Mapbox GL initialization bypassed, loading EOC vector engine:", e);
-      setIsMapboxLoaded(false);
-    }
-  }, [countryThreatLevels, countryActiveCases, onCountrySelect]);
+        map.on("load", () => {
+          visibleCountries.forEach((c) => {
+            const threat = countryThreatLevels[c.code] || "LOW";
+            const risk = countryRiskScores[c.code];
+            const color = getThreatColor(threat, risk);
+            const el = document.createElement("button");
+            el.type = "button";
+            el.style.width = c.code === selectedCountryCode ? "16px" : "11px";
+            el.style.height = c.code === selectedCountryCode ? "16px" : "11px";
+            el.style.borderRadius = "9999px";
+            el.style.backgroundColor = color;
+            el.style.border = c.code === selectedCountryCode ? "2px solid #FFFFFF" : "1px solid #060D1A";
+            el.style.cursor = "pointer";
+            el.title = `${c.name} (${c.code})`;
+            el.onclick = () => onCountrySelect(c.code);
 
-  // 2. High-Trust Fallback Canvas Map Render Engine (For tokenless/offline setups)
+            new mapboxgl.Marker(el).setLngLat([c.longitude, c.latitude]).addTo(map);
+          });
+        });
+      } catch {
+        // Fallback gracefully to canvas backdrop if WebGL context unavailable
+      }
+    };
+
+    initMapbox();
+    return () => {
+      cancelled = true;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+    };
+  }, [hasMapboxToken, visibleCountries, selectedCountryCode, countryThreatLevels, countryRiskScores, onCountrySelect]);
+
+  // Project lon/lat onto canvas dimensions
+  const project = useCallback(
+    (lon: number, lat: number, width: number, height: number) => {
+      const cx = width / 2 + pan.x;
+      const cy = height / 2 + pan.y;
+      const x = cx + ((lon / 180) * (width * 0.46)) * zoom;
+      const y = cy - ((lat / 90) * (height * 0.42)) * zoom;
+      return { x, y };
+    },
+    [pan.x, pan.y, zoom]
+  );
+
+  // Draw Dark Navy Geopolitical EOC Map
   useEffect(() => {
-    if (isMapboxLoaded) return;
-
+    if (hasMapboxToken || !canvasRef.current) return;
     const canvas = canvasRef.current;
-    if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let animationId: number;
-    let pulseTime = 0;
-
-    const render = () => {
-      const width = (canvas.width = canvas.parentElement?.clientWidth || window.innerWidth);
-      const height = (canvas.height = canvas.parentElement?.clientHeight || window.innerHeight);
-
-      ctx.clearRect(0, 0, width, height);
-
-      // Clean background grid (subtle slate guidelines)
-      ctx.strokeStyle = "#F1F5F9";
-      ctx.lineWidth = 1;
-      for (let x = 0; x < width; x += 80) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, height);
-        ctx.stroke();
-      }
-      for (let y = 0; y < height; y += 80) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(width, y);
-        ctx.stroke();
-      }
-
-      // Map positions mapping
-      const mappedCountries = COUNTRY_COORDINATES.map((c) => {
-        const coords = getScreenCoordinates(c.lat, c.lng, width, height);
-        return { ...c, x: coords.x, y: coords.y };
-      });
-
-      // Draw Vector Transmission Arcs (GIS lines, no glow/neon)
-      pulseTime += 0.012;
-      ctx.lineWidth = 1.25;
-      TRANSMISSION_VECTORS.forEach((arc) => {
-        const fromC = mappedCountries.find((c) => c.code === arc.from);
-        const toC = mappedCountries.find((c) => c.code === arc.to);
-
-        if (fromC?.x && fromC?.y && toC?.x && toC?.y) {
-          const midX = (fromC.x + toC.x) / 2;
-          const midY = (fromC.y + toC.y) / 2 - 60 * zoomLevel;
-
-          ctx.strokeStyle = "rgba(15, 76, 129, 0.25)"; // WHO Blue path
-          ctx.beginPath();
-          ctx.moveTo(fromC.x, fromC.y);
-          ctx.quadraticCurveTo(midX, midY, toC.x, toC.y);
-          ctx.stroke();
-
-          // Transit indicator dot
-          const t = (pulseTime + (arc.from.charCodeAt(0) * 0.15)) % 1;
-          const px = (1 - t) * (1 - t) * fromC.x + 2 * (1 - t) * t * midX + t * t * toC.x;
-          const py = (1 - t) * (1 - t) * fromC.y + 2 * (1 - t) * t * midY + t * t * toC.y;
-
-          ctx.fillStyle = "#0F4C81";
-          ctx.beginPath();
-          ctx.arc(px, py, 2.5, 0, 2 * Math.PI);
-          ctx.fill();
-        }
-      });
-
-      // Draw Countries epicenters & threat areas
-      mappedCountries.forEach((c) => {
-        if (!c.x || !c.y) return;
-
-        const threat = countryThreatLevels[c.code] || "LOW";
-        const cases = countryActiveCases[c.code] || 0;
-
-        let color = "#2E7D32"; // Success
-        let shade = "rgba(46, 125, 50, 0.08)";
-        if (threat === "CRITICAL") {
-          color = "#D32F2F"; // Emergency
-          shade = "rgba(211, 47, 47, 0.12)";
-        } else if (threat === "HIGH" || threat === "ELEVATED") {
-          color = "#ED6C02"; // Warning
-          shade = "rgba(237, 108, 2, 0.1)";
-        }
-
-        const isSelected = selectedCountryCode === c.code;
-        const isHovered = hoveredCode === c.code;
-        const baseRadius = Math.max(12, Math.min(38, Math.sqrt(cases) / 5)) * zoomLevel;
-
-        // selection ring target reticle (No neon)
-        if (isSelected) {
-          ctx.strokeStyle = "#0F4C81";
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(c.x, c.y, baseRadius + 6, 0, 2 * Math.PI);
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.moveTo(c.x - baseRadius - 10, c.y);
-          ctx.lineTo(c.x - baseRadius - 3, c.y);
-          ctx.moveTo(c.x + baseRadius + 3, c.y);
-          ctx.lineTo(c.x + baseRadius + 10, c.y);
-          ctx.moveTo(c.x, c.y - baseRadius - 10);
-          ctx.lineTo(c.x, c.y - baseRadius - 3);
-          ctx.moveTo(c.x, c.y + baseRadius + 3);
-          ctx.lineTo(c.x, c.y + baseRadius + 10);
-          ctx.stroke();
-        }
-
-        // Background boundary fill
-        ctx.fillStyle = shade;
-        ctx.beginPath();
-        ctx.arc(c.x, c.y, baseRadius, 0, 2 * Math.PI);
-        ctx.fill();
-
-        // Epicenter dot
-        ctx.fillStyle = isHovered ? "#000000" : color;
-        ctx.beginPath();
-        ctx.arc(c.x, c.y, isSelected || isHovered ? 5.5 : 4, 0, 2 * Math.PI);
-        ctx.fill();
-
-        // Labels
-        ctx.fillStyle = isSelected ? "#0F4C81" : "#1E293B";
-        ctx.font = "bold 9px 'JetBrains Mono', monospace";
-        ctx.fillText(c.code, c.x + baseRadius + 4, c.y - 3);
-
-        ctx.fillStyle = "#64748B";
-        ctx.font = "8px 'JetBrains Mono', monospace";
-        ctx.fillText(`${cases.toLocaleString()} ACT`, c.x + baseRadius + 4, c.y + 7);
-      });
-
-      animationId = requestAnimationFrame(render);
-    };
-
-    render();
-
-    return () => {
-      cancelAnimationFrame(animationId);
-    };
-  }, [selectedCountryCode, countryThreatLevels, countryActiveCases, hoveredCode, isMapboxLoaded, zoomLevel]);
-
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     const rect = canvas.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const clickY = e.clientY - rect.top;
+    if (rect.width === 0 || rect.height === 0) return;
 
-    const width = canvas.width;
-    const height = canvas.height;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    for (const c of COUNTRY_COORDINATES) {
-      const coords = getScreenCoordinates(c.lat, c.lng, width, height);
-      const distance = Math.sqrt((clickX - coords.x) ** 2 + (clickY - coords.y) ** 2);
-      const cases = countryActiveCases[c.code] || 0;
-      const baseRadius = Math.max(15, Math.min(45, Math.sqrt(cases) / 5)) * zoomLevel;
+    const W = rect.width;
+    const H = rect.height;
 
-      if (distance < baseRadius + 8) {
-        onCountrySelect(c.code);
-        break;
-      }
+    // 1. Deep navy ocean gradient
+    const bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.45, 20, W * 0.5, H * 0.5, W * 0.7);
+    bgGrad.addColorStop(0, "#0D1C34");
+    bgGrad.addColorStop(1, "#050B16");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 2. Graticule lines (Lat / Lon grid)
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.08)";
+    ctx.lineWidth = 1;
+    for (let lon = -150; lon <= 150; lon += 30) {
+      const p1 = project(lon, 85, W, H);
+      const p2 = project(lon, -85, W, H);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
     }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const p1 = project(-180, lat, W, H);
+      const p2 = project(180, lat, W, H);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+
+    // Equator highlight
+    ctx.strokeStyle = "rgba(6, 182, 212, 0.16)";
+    ctx.setLineDash([4, 4]);
+    const eq1 = project(-180, 0, W, H);
+    const eq2 = project(180, 0, W, H);
+    ctx.beginPath();
+    ctx.moveTo(eq1.x, eq1.y);
+    ctx.lineTo(eq2.x, eq2.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 3. Continent Landmasses
+    ctx.fillStyle = "#13233E";
+    ctx.strokeStyle = "#27416B";
+    ctx.lineWidth = 1.1;
+    CONTINENT_POLYGONS.forEach((poly) => {
+      if (poly.length < 3) return;
+      ctx.beginPath();
+      poly.forEach(([lon, lat], idx) => {
+        const pt = project(lon, lat, W, H);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    // 4. Plot Dynamic Countries from Backend
+    visibleCountries.forEach((country) => {
+      const pt = project(country.longitude, country.latitude, W, H);
+      const threat = (countryThreatLevels[country.code] || "LOW").toUpperCase();
+      const cases = countryActiveCases[country.code] || 0;
+      const riskScore = countryRiskScores[country.code];
+      const color = getThreatColor(threat, riskScore);
+      const isSelected = country.code === selectedCountryCode;
+
+      let ratio = 0.25;
+      if (metricMode === "ACTIVE_CASES") {
+        ratio = cases > 0 ? Math.min(1, Math.sqrt(cases / maxCases)) : 0.15;
+      } else if (riskScore !== undefined) {
+        ratio = Math.min(1, Math.max(0.15, riskScore / 100));
+      }
+
+      const radius = 5 + ratio * 11;
+
+      // Radar pulse ring on CRITICAL / HIGH or Selected country
+      if (threat === "CRITICAL" || threat === "HIGH" || isSelected) {
+        const pulse = ((pulsePhase / (Math.PI * 2)) * 18) % 18;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, radius + pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = isSelected
+          ? `rgba(34, 211, 238, ${Math.max(0.05, 0.7 - pulse / 24)})`
+          : `${color}55`;
+        ctx.lineWidth = isSelected ? 2 : 1.25;
+        ctx.stroke();
+      }
+
+      // Outer translucent aura
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius * 1.45, 0, Math.PI * 2);
+      ctx.fillStyle = `${color}28`;
+      ctx.fill();
+
+      // Core node
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = `${color}CC`;
+      ctx.fill();
+      ctx.lineWidth = isSelected ? 2.5 : 1.2;
+      ctx.strokeStyle = isSelected ? "#FFFFFF" : "#060D1A";
+      ctx.stroke();
+
+      // ISO Label
+      ctx.fillStyle = isSelected ? "#FFFFFF" : "#CBD5E1";
+      ctx.font = `${isSelected ? "700" : "600"} 10px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = "center";
+      ctx.fillText(country.code, pt.x, pt.y - radius - 5);
+    });
+  }, [
+    hasMapboxToken,
+    visibleCountries,
+    selectedCountryCode,
+    countryThreatLevels,
+    countryActiveCases,
+    countryRiskScores,
+    metricMode,
+    zoom,
+    pan,
+    pulsePhase,
+    maxCases,
+    project,
+  ]);
+
+  const findCountryAtPoint = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+
+    let closest: { country: CountryRecord; dist: number; px: number; py: number } | null = null;
+    visibleCountries.forEach((country) => {
+      const pt = project(country.longitude, country.latitude, rect.width, rect.height);
+      const dist = Math.hypot(x - pt.x, y - pt.y);
+      if (dist <= 20 && (!closest || dist < closest.dist)) {
+        closest = { country, dist, px: pt.x, py: pt.y };
+      }
+    });
+    return closest as { country: CountryRecord; dist: number; px: number; py: number } | null;
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-
-    const width = canvas.width;
-    const height = canvas.height;
-
-    let hovered: string | null = null;
-    for (const c of COUNTRY_COORDINATES) {
-      const coords = getScreenCoordinates(c.lat, c.lng, width, height);
-      const distance = Math.sqrt((mouseX - coords.x) ** 2 + (mouseY - coords.y) ** 2);
-      const cases = countryActiveCases[c.code] || 0;
-      const baseRadius = Math.max(15, Math.min(45, Math.sqrt(cases) / 5)) * zoomLevel;
-
-      if (distance < baseRadius + 8) {
-        hovered = c.code;
-        break;
-      }
+    const match = findCountryAtPoint(e.clientX, e.clientY);
+    if (!match) {
+      setHoveredCountry(null);
+      return;
     }
-    setHoveredCode(hovered);
-  };
-
-  const handleZoom = (direction: "in" | "out") => {
-    setZoomLevel(prev => {
-      if (direction === "in") return Math.min(2.5, prev + 0.15);
-      return Math.max(0.6, prev - 0.15);
+    const c = match.country;
+    setHoveredCountry({
+      code: c.code,
+      name: c.name,
+      cases: countryActiveCases[c.code] || 0,
+      riskScore: countryRiskScores[c.code] ?? null,
+      threat: (countryThreatLevels[c.code] || "LOW").toUpperCase(),
+      x: match.px,
+      y: match.py,
     });
   };
 
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const match = findCountryAtPoint(e.clientX, e.clientY);
+    if (match) {
+      onCountrySelect(match.country.code);
+    }
+  };
+
   return (
-    <div className="absolute inset-0 z-0 bg-[#F1F5F9]">
-      {/* Map Container */}
-      <div ref={mapContainerRef} className="w-full h-full" style={{ display: isMapboxLoaded ? "block" : "none" }} />
-      
-      {/* Fallback GIS engine */}
-      {!isMapboxLoaded && (
-        <div className="relative w-full h-full flex items-center justify-center">
-          <canvas
-            ref={canvasRef}
-            onClick={handleCanvasClick}
-            onMouseMove={handleCanvasMouseMove}
-            className="w-full h-full block cursor-crosshair"
-          />
-
-          {/* Floating UI controls for fallback GIS */}
-          <div className="absolute bottom-20 right-4 flex flex-col gap-2 z-10">
-            <button
-              onClick={() => handleZoom("in")}
-              className="w-8 h-8 rounded bg-white border border-slate-200 shadow flex items-center justify-center hover:bg-slate-50 text-slate-600"
-              title="Zoom In"
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => handleZoom("out")}
-              className="w-8 h-8 rounded bg-white border border-slate-200 shadow flex items-center justify-center hover:bg-slate-50 text-slate-600"
-              title="Zoom Out"
-            >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="absolute bottom-20 left-4 bg-white/90 border border-slate-200 px-3 py-1.5 rounded shadow text-[9px] font-mono text-slate-500 uppercase flex items-center gap-2">
-            <Globe className="w-3.5 h-3.5 text-[#0F4C81] animate-spin-slow" />
-            <span>GIS Map Scale Grid: Enabled</span>
+    <div className="eoc-panel relative w-full h-[380px] sm:h-[440px] lg:h-[480px] overflow-hidden flex flex-col">
+      {/* Map Top Controls Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#1E2E4A] bg-[#0B1526]/95 z-10">
+        <div className="flex items-center gap-2">
+          <Globe className="w-4 h-4 text-cyan-400" />
+          <div>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-100">
+              Global Outbreak Surveillance Map
+            </h2>
+            <p className="text-[10px] text-slate-400">
+              Showing {visibleCountries.length} monitored sectors
+              {threatFilter !== "ALL" ? ` · Filter: ${threatFilter}` : ""}
+            </p>
           </div>
         </div>
-      )}
+
+        <div className="flex items-center gap-2">
+          {/* Metric Mode Toggle */}
+          <div className="flex items-center bg-[#060D1A] border border-[#1E2E4A] rounded-md p-0.5 text-[10px] font-bold">
+            <button
+              type="button"
+              onClick={() => setMetricMode("ACTIVE_CASES")}
+              className={`px-2.5 py-1 rounded transition-colors flex items-center gap-1 ${
+                metricMode === "ACTIVE_CASES"
+                  ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              Active Cases
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetricMode("RISK_SCORE")}
+              className={`px-2.5 py-1 rounded transition-colors flex items-center gap-1 ${
+                metricMode === "RISK_SCORE"
+                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <ShieldAlert className="w-3 h-3" />
+              Risk Score
+            </button>
+          </div>
+
+          {/* Zoom Controls */}
+          {!hasMapboxToken && (
+            <div className="flex items-center gap-1 bg-[#060D1A] border border-[#1E2E4A] rounded-md p-0.5">
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => setZoom((z) => Math.min(2.6, +(z + 0.3).toFixed(2)))}
+                className="p-1 text-slate-300 hover:text-cyan-300 hover:bg-[#111E33] rounded"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => setZoom((z) => Math.max(0.8, +(z - 0.3).toFixed(2)))}
+                className="p-1 text-slate-300 hover:text-cyan-300 hover:bg-[#111E33] rounded"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Reset map view"
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                className="p-1 text-slate-300 hover:text-cyan-300 hover:bg-[#111E33] rounded"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Map Viewport */}
+      <div className="relative flex-1 w-full bg-[#050B16]">
+        {isLoading ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-400">
+            <div className="w-8 h-8 rounded-full border-2 border-cyan-500/30 border-t-cyan-400 animate-spin" />
+            <span className="text-xs font-mono uppercase tracking-wider">Loading geospatial telemetry...</span>
+          </div>
+        ) : visibleCountries.length === 0 ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-400 px-6 text-center">
+            <Globe className="w-8 h-8 text-slate-600" />
+            <p className="text-xs font-semibold text-slate-300">
+              No monitored sectors match the active threat filter ({threatFilter}).
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Reset the threat filter to ALL to display every reporting country.
+            </p>
+          </div>
+        ) : hasMapboxToken ? (
+          <div ref={mapContainerRef} className="w-full h-full" />
+        ) : (
+          <canvas
+            ref={canvasRef}
+            onMouseMove={handleCanvasMouseMove}
+            onMouseLeave={() => setHoveredCountry(null)}
+            onClick={handleCanvasClick}
+            className="w-full h-full cursor-crosshair block"
+          />
+        )}
+
+        {/* Hover Tooltip */}
+        {hoveredCountry && !hasMapboxToken && (
+          <div
+            style={{
+              left: Math.min(Math.max(12, hoveredCountry.x + 14), 520),
+              top: Math.max(12, hoveredCountry.y - 44),
+            }}
+            className="pointer-events-none absolute z-20 bg-[#0B1526]/95 border border-cyan-500/40 rounded-lg px-3 py-2 shadow-2xl min-w-[170px]"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-bold text-white">{hoveredCountry.name}</span>
+              <span className="tech-mono text-[10px] px-1.5 py-0.5 rounded bg-[#111E33] text-cyan-300 border border-[#1E2E4A]">
+                {hoveredCountry.code}
+              </span>
+            </div>
+            <div className="mt-1.5 grid grid-cols-2 gap-2 text-[10px]">
+              <div>
+                <span className="text-slate-400 block">Active Cases</span>
+                <span className="tech-mono font-bold text-slate-100">
+                  {hoveredCountry.cases.toLocaleString()}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Risk Score</span>
+                <span className="tech-mono font-bold text-amber-300">
+                  {hoveredCountry.riskScore !== null ? `${hoveredCountry.riskScore.toFixed(1)}/100` : "N/A"}
+                </span>
+              </div>
+            </div>
+            <div className="mt-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+              Threat: <span style={{ color: getThreatColor(hoveredCountry.threat) }}>{hoveredCountry.threat}</span> · Click to inspect
+            </div>
+          </div>
+        )}
+
+        {/* Legend Overlay */}
+        <div className="absolute bottom-3 left-3 bg-[#060D1A]/90 border border-[#1E2E4A] rounded-md px-3 py-1.5 flex flex-wrap items-center gap-3 text-[10px] text-slate-300">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> Critical
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> High
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-cyan-500" /> Elevated
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Low
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

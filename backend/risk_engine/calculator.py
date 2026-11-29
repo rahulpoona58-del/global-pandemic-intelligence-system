@@ -114,3 +114,107 @@ class RiskCalculator:
         # Scale coefficient slightly upwards for dense outbreak zones
         index = rt * (1.0 + (caseload_density * 1000.0))
         return round(max(0.0, min(5.0, index)), 2)
+
+    @classmethod
+    def explain_country_risk_score(
+        cls,
+        *,
+        active_cases: int,
+        population: int,
+        daily_deaths: int,
+        yesterday_deaths: int,
+        vaccination_pct: float,
+        occupied_icu: int,
+        total_icu: int,
+        hospital_stress_idx: float,
+        transmission_rate: float | None = None,
+        has_healthcare_observation: bool = True,
+        has_vaccination_observation: bool = True,
+    ) -> dict:
+        """
+        Returns full transparent mathematical factor attribution explaining exactly how the
+        composite risk score is computed and flagging observed vs defaulted inputs.
+        """
+        cases_score = cls.calculate_cases_score(active_cases, population)
+        death_score = cls.calculate_death_growth_score(daily_deaths, yesterday_deaths)
+        icu_score = cls.calculate_icu_score(occupied_icu, total_icu)
+        vax_mitigation = round(vaccination_pct * 0.15, 2)
+
+        weighted_cases = round(0.25 * cases_score, 2)
+        weighted_deaths = round(0.20 * death_score, 2)
+        weighted_icu = round(0.25 * icu_score, 2)
+        weighted_stress = round(0.15 * hospital_stress_idx, 2)
+        raw_sum = round(
+            weighted_cases + weighted_deaths + weighted_icu + weighted_stress - vax_mitigation,
+            2,
+        )
+        composite = round(max(5.0, min(100.0, raw_sum)), 2)
+        travel_risk = cls.calculate_travel_risk_score(composite, transmission_rate)
+        transmission_idx = cls.calculate_transmission_index(transmission_rate, active_cases, population)
+
+        return {
+            "composite_risk_score": composite,
+            "raw_unclamped_score": raw_sum,
+            "minimum_floor": 5.0,
+            "maximum_cap": 100.0,
+            "travel_risk_score": travel_risk,
+            "transmission_index": transmission_idx,
+            "formula": (
+                "clamp(0.25*cases_score + 0.20*death_velocity_score + 0.25*icu_score "
+                "+ 0.15*hospital_stress_index - 0.15*vaccination_pct, 5.0, 100.0)"
+            ),
+            "factors": [
+                {
+                    "factor": "active_caseload_density",
+                    "weight": 0.25,
+                    "raw_value": {
+                        "active_cases": active_cases,
+                        "cases_per_100k": round((active_cases / population) * 100000.0, 2) if population > 0 else 0.0,
+                    },
+                    "sub_score": cases_score,
+                    "weighted_contribution": weighted_cases,
+                    "data_origin": "OBSERVED",
+                    "description": "Logistic sigmoid saturation over active cases per 100k population (midpoint 250/100k).",
+                },
+                {
+                    "factor": "mortality_velocity",
+                    "weight": 0.20,
+                    "raw_value": {"daily_deaths": daily_deaths, "yesterday_deaths": yesterday_deaths},
+                    "sub_score": death_score,
+                    "weighted_contribution": weighted_deaths,
+                    "data_origin": "OBSERVED",
+                    "description": "Day-over-day death growth velocity scaled around flat baseline = 50.",
+                },
+                {
+                    "factor": "icu_bed_pressure",
+                    "weight": 0.25,
+                    "raw_value": {
+                        "occupied_icu_beds": occupied_icu,
+                        "total_icu_beds": total_icu,
+                        "occupancy_pct": round((occupied_icu / total_icu) * 100.0, 2) if total_icu > 0 else 0.0,
+                    },
+                    "sub_score": icu_score,
+                    "weighted_contribution": weighted_icu,
+                    "data_origin": "OBSERVED" if has_healthcare_observation else "DEFAULT_MISSING",
+                    "description": "Nonlinear exponential ICU saturation curve: 100 * (occupied / total)^1.8.",
+                },
+                {
+                    "factor": "hospital_stress_index",
+                    "weight": 0.15,
+                    "raw_value": hospital_stress_idx,
+                    "sub_score": round(hospital_stress_idx, 2),
+                    "weighted_contribution": weighted_stress,
+                    "data_origin": "OBSERVED" if has_healthcare_observation else "DEFAULT_MISSING",
+                    "description": "Reported clinical system strain index (0-100).",
+                },
+                {
+                    "factor": "immunization_mitigation",
+                    "weight": -0.15,
+                    "raw_value": {"vaccination_pct": vaccination_pct},
+                    "sub_score": round(vaccination_pct, 2),
+                    "weighted_contribution": -vax_mitigation,
+                    "data_origin": "OBSERVED" if has_vaccination_observation else "DEFAULT_MISSING",
+                    "description": "Protective immunity offset reducing composite risk up to -15 points at 100% coverage.",
+                },
+            ],
+        }

@@ -1,6 +1,6 @@
+import secrets
 import unittest
 from datetime import timedelta
-import time
 
 from backend.auth.security import (
     get_password_hash, verify_password,
@@ -14,9 +14,9 @@ class TestAuthSecurity(unittest.TestCase):
     """
 
     def setUp(self):
-        self.plain_password = "WHOGlobalOps2026"
+        self.plain_password = f"UnitTest-{secrets.token_urlsafe(12)}"
         self.user_id = "51af05e6-aca2-48ce-98b1-d4111c819bd2"
-        self.email = "ops-admin@who.int"
+        self.email = "unit-admin@example.org"
         self.role = "admin"
 
     def test_password_hashing(self):

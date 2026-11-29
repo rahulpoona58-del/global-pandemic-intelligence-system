@@ -21,11 +21,8 @@ Before launching the HUD overlays, operators must authenticate to verify role cl
 └───────────────────────────┴────────────────────────────┘
 ```
 
-### Operational Presets for Sandbox Validation
-To login instantly during evaluation:
-* **Preset Operator Email**: `rahulpoona58@gmail.com`
-* **Preset Passphrase**: `passwordrahul@2005`
-* *How to use*: Click the credential preset button on the login modal to auto-fill these values.
+### Local Development Authentication
+For local development setups seeded via `python -m backend.database.seed`, sign in through the gateway login screen with a provisioned operator account configured in your local seed/environment setup. Never hardcode production credentials in client code or documentation.
 
 ---
 

@@ -1,468 +1,545 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import ThreatBanner from "@/components/ThreatBanner";
-import WorldMap from "@/components/WorldMap";
-import OutbreakFeed, { SystemAlert } from "@/components/OutbreakFeed";
-import ForecastPanel, { HistoricalDataPoint, ModelPrediction } from "@/components/ForecastPanel";
-import TimelineControl from "@/components/TimelineControl";
-import VaccineIntelligence from "@/components/VaccineIntelligence";
-import HealthcareCapacity from "@/components/HealthcareCapacity";
-import ChatTerminal from "@/components/Advisor/ChatTerminal";
+import React, { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  Database,
+  Filter,
+  Globe,
+  ShieldAlert,
+  Users,
+} from "lucide-react";
 
-// Constant baseline fallback dates
-const FALLBACK_DATES = [
-  "2026-04-30", "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04",
-  "2026-05-05", "2026-05-06", "2026-05-07", "2026-05-08", "2026-05-09",
-  "2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14",
-  "2026-05-15", "2026-05-16", "2026-05-17", "2026-05-18", "2026-05-19",
-  "2026-05-20", "2026-05-21", "2026-05-22", "2026-05-23", "2026-05-24",
-  "2026-05-25", "2026-05-26", "2026-05-27", "2026-05-28", "2026-05-29",
-  "2026-05-30"
-];
+import ThreatBanner from "./ThreatBanner";
+import WorldMap from "./WorldMap";
+import OutbreakFeed, { AlertItem } from "./OutbreakFeed";
+import ForecastPanel from "./ForecastPanel";
+import HealthcareCapacity from "./HealthcareCapacity";
+import VaccineIntelligence from "./VaccineIntelligence";
+import TimelineControl from "./TimelineControl";
+import RiskExplanationPanel from "./RiskExplanationPanel";
+import DataSourcesPanel from "./DataSourcesPanel";
+import ChatTerminal from "./Advisor/ChatTerminal";
+import {
+  fetchEOC,
+  type CountryRecord,
+  type IngestionStatusResponse,
+  type LiveOutbreakRecord,
+  type RiskScoreRecord,
+} from "@/lib/api";
 
 interface SituationRoomProps {
   token: string;
 }
 
-// REST fetching helper with bearer credentials checking
-const fetchEOCData = async (endpoint: string, token: string) => {
-  const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 
-    (typeof window !== "undefined" 
-      ? (window.location.hostname === "localhost" 
-        ? "http://localhost:8000" 
-        : "https://api-pandemic-intelligence.antigravity.app") 
-      : "http://localhost:8000");
-
-  const res = await fetch(`${API_BASE_URL}${endpoint}`, {
-    headers: {
-      "Authorization": `Bearer ${token}`,
-      "Content-Type": "application/json"
-    }
-  });
-
-  if (!res.ok) {
-    throw new Error(`EOC data link failure: ${res.statusText}`);
-  }
-  return res.json();
-};
-
 export default function SituationRoom({ token }: SituationRoomProps) {
-  const [selectedCode, setSelectedCode] = useState<string>("USA");
-  const [timelineIndex, setTimelineIndex] = useState<number>(30); // Defaults to latest index
-  
-  // Overlays visibility states
-  const [showVaxIntel, setShowVaxIntel] = useState<boolean>(false);
-  const [showHcIntel, setShowHcIntel] = useState<boolean>(false);
+  const queryClient = useQueryClient();
+
+  const [selectedCountryCode, setSelectedCountryCode] = useState<string>("USA");
+  const [threatFilter, setThreatFilter] = useState<string>("ALL");
+  const [diseaseFilter, setDiseaseFilter] = useState<string>("ALL");
+  const [timeWindowDays, setTimeWindowDays] = useState<number>(30);
+  const [currentTimelineIndex, setCurrentTimelineIndex] = useState<number | null>(null);
+
+  const [showVaxIntel, setShowVaxIntel] = useState<boolean>(true);
+  const [showHcIntel, setShowHcIntel] = useState<boolean>(true);
+  const [showSourcesDrawer, setShowSourcesDrawer] = useState<boolean>(false);
   const [showAdvisor, setShowAdvisor] = useState<boolean>(false);
 
-  // --- REACT QUERY LIVE SYNCHRONIZATION ---
-
-  // 1. Fetch EOC registered countries
-  const { 
-    data: countriesData, 
-    isLoading: isLoadingCountries, 
-    isError: isErrorCountries, 
-    refetch: refetchCountries 
-  } = useQuery({
+  // 1. Countries List
+  const { data: countries = [], isLoading: isLoadingCountries } = useQuery<CountryRecord[]>({
     queryKey: ["countries"],
-    queryFn: () => fetchEOCData("/api/countries", token)
+    queryFn: () => fetchEOC<CountryRecord[]>("/api/countries?limit=250", token),
+    staleTime: 60000,
   });
 
-  // 2. Fetch live pandemic outbreaks highlights for map
-  const { 
-    data: outbreaksData, 
-    isLoading: isLoadingOutbreaks, 
-    isError: isErrorOutbreaks,
-    refetch: refetchOutbreaks
-  } = useQuery({
-    queryKey: ["outbreaks", "live"],
-    queryFn: () => fetchEOCData("/api/outbreaks/live", token)
+  // 2. Live Global Outbreak Telemetry
+  const {
+    data: liveOutbreaks = [],
+    isLoading: isLoadingLive,
+    isError: isErrorLive,
+    isFetching: isFetchingLive,
+    refetch: refetchLive,
+  } = useQuery<LiveOutbreakRecord[]>({
+    queryKey: ["liveOutbreaks"],
+    queryFn: () => fetchEOC<LiveOutbreakRecord[]>("/api/outbreaks/live", token),
+    refetchInterval: 45000,
   });
 
-  // 3. Fetch latest risk assessment scores
-  const { 
-    data: riskScoresData, 
-    isLoading: isLoadingRisk, 
-    isError: isErrorRisk,
-    refetch: refetchRisk
-  } = useQuery({
-    queryKey: ["risk-scores"],
-    queryFn: () => fetchEOCData("/api/risk-scores", token)
+  // 3. Risk Scores
+  const { data: riskScores = [] } = useQuery<RiskScoreRecord[]>({
+    queryKey: ["riskScores"],
+    queryFn: () => fetchEOC<RiskScoreRecord[]>("/api/risk-scores?limit=250", token),
+    refetchInterval: 45000,
   });
 
-  // 4. Fetch EOC active alerts
-  const { 
-    data: alertsData, 
-    isLoading: isLoadingAlerts, 
+  // 4. Alerts Feed
+  const {
+    data: rawAlerts = [],
+    isLoading: isLoadingAlerts,
     isError: isErrorAlerts,
-    refetch: refetchAlerts
-  } = useQuery({
+    refetch: refetchAlerts,
+  } = useQuery<any[]>({
     queryKey: ["alerts"],
-    queryFn: () => fetchEOCData("/api/alerts", token)
+    queryFn: () => fetchEOC<any[]>("/api/alerts?limit=100", token),
+    refetchInterval: 30000,
   });
 
-  // 5. Fetch pandemic metrics history for selected country
-  const { 
-    data: pandemicHistory, 
-    isLoading: isLoadingPandemicHistory, 
-    isError: isErrorPandemicHistory,
-    refetch: refetchPandemicHistory
-  } = useQuery({
-    queryKey: ["pandemic-history", selectedCode],
-    queryFn: () => fetchEOCData(`/api/pandemic/country/${selectedCode}`, token),
-    enabled: !!selectedCode
+  // 5. Data Source Freshness & Availability
+  const {
+    data: ingestionStatus,
+    isLoading: isLoadingSources,
+    isError: isErrorSources,
+    refetch: refetchSources,
+  } = useQuery<IngestionStatusResponse>({
+    queryKey: ["ingestionStatus"],
+    queryFn: () => fetchEOC<IngestionStatusResponse>("/api/ingestion/status", token),
+    refetchInterval: 60000,
   });
 
-  // 6. Fetch vaccine metrics history for selected country
-  const { 
-    data: vaccineHistory, 
-    isLoading: isLoadingVaccineHistory, 
-    isError: isErrorVaccineHistory,
-    refetch: refetchVaccineHistory
-  } = useQuery({
-    queryKey: ["vaccine-history", selectedCode],
-    queryFn: () => fetchEOCData(`/api/vaccines/country/${selectedCode}`, token),
-    enabled: !!selectedCode
+  // Ensure selectedCountryCode falls back gracefully to first available country if USA isn't in DB
+  const effectiveCountryCode = useMemo(() => {
+    if (countries.some((c) => c.code === selectedCountryCode)) return selectedCountryCode;
+    return countries[0]?.code || selectedCountryCode;
+  }, [countries, selectedCountryCode]);
+
+  const selectedCountryName = useMemo(() => {
+    const found = countries.find((c) => c.code === effectiveCountryCode);
+    if (found) return found.name;
+    const fromLive = liveOutbreaks.find((o) => o.country_code === effectiveCountryCode);
+    return fromLive?.country_name || effectiveCountryCode;
+  }, [countries, liveOutbreaks, effectiveCountryCode]);
+
+  // 6. Selected Country Pandemic History
+  const { data: pandemicHistory = [], isLoading: isLoadingHistory } = useQuery<any[]>({
+    queryKey: ["countryHistory", effectiveCountryCode],
+    queryFn: () => fetchEOC<any[]>(`/api/pandemic/country/${effectiveCountryCode}?limit=200`, token),
+    enabled: Boolean(effectiveCountryCode),
   });
 
-  // 7. Fetch healthcare capacity history for selected country
-  const { 
-    data: healthcareHistory, 
-    isLoading: isLoadingHealthcareHistory, 
-    isError: isErrorHealthcareHistory,
-    refetch: refetchHealthcareHistory
-  } = useQuery({
-    queryKey: ["healthcare-history", selectedCode],
-    queryFn: () => fetchEOCData(`/api/healthcare/country/${selectedCode}`, token),
-    enabled: !!selectedCode
+  // 7. Selected Country Vaccine History
+  const { data: vaccineHistory = [], isLoading: isLoadingVax } = useQuery<any[]>({
+    queryKey: ["vaccineHistory", effectiveCountryCode],
+    queryFn: () => fetchEOC<any[]>(`/api/vaccines/country/${effectiveCountryCode}?limit=200`, token),
+    enabled: Boolean(effectiveCountryCode),
   });
 
-  // 8. Fetch AI forecasts for selected country
-  const { 
-    data: forecastsData, 
-    isLoading: isLoadingForecasts, 
-    isError: isErrorForecasts,
-    refetch: refetchForecasts
-  } = useQuery({
-    queryKey: ["forecasts", selectedCode],
-    queryFn: () => fetchEOCData(`/api/forecast/country/${selectedCode}`, token),
-    enabled: !!selectedCode
+  // 8. Selected Country Healthcare Capacity
+  const {
+    data: healthcareHistory = [],
+    isLoading: isLoadingHc,
+    isError: isErrorHc,
+  } = useQuery<any[]>({
+    queryKey: ["healthcareHistory", effectiveCountryCode],
+    queryFn: () => fetchEOC<any[]>(`/api/healthcare/country/${effectiveCountryCode}?limit=200`, token),
+    enabled: Boolean(effectiveCountryCode),
   });
 
-  // Sync timeline index automatically when the history list arrives
-  useEffect(() => {
-    if (pandemicHistory && pandemicHistory.length > 0) {
-      setTimelineIndex(pandemicHistory.length - 1);
-    }
+  // 9. Selected Country Forecasts
+  const { data: forecasts = [], refetch: refetchForecasts } = useQuery<any[]>({
+    queryKey: ["forecasts", effectiveCountryCode],
+    queryFn: () => fetchEOC<any[]>(`/api/forecast/country/${effectiveCountryCode}`, token),
+    enabled: Boolean(effectiveCountryCode),
+  });
+
+  // Derived Telemetry Maps
+  const alerts: AlertItem[] = useMemo(() => {
+    return rawAlerts.map((a) => ({
+      id: a.id,
+      countryCode: a.country_code,
+      countryName: a.country_name,
+      type: a.type,
+      severity: a.severity,
+      title: a.title,
+      message: a.message,
+      timestamp: a.timestamp,
+      isResolved: a.is_resolved,
+    }));
+  }, [rawAlerts]);
+
+  const countryThreatLevels = useMemo(() => {
+    const map: Record<string, string> = {};
+    liveOutbreaks.forEach((o) => {
+      map[o.country_code] = o.threat_level;
+    });
+    return map;
+  }, [liveOutbreaks]);
+
+  const countryActiveCases = useMemo(() => {
+    const map: Record<string, number> = {};
+    liveOutbreaks.forEach((o) => {
+      map[o.country_code] = o.active_cases;
+    });
+    return map;
+  }, [liveOutbreaks]);
+
+  const countryRiskMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    riskScores.forEach((r) => {
+      map[r.country_code] = r.overall_risk_score;
+    });
+    return map;
+  }, [riskScores]);
+
+  const timelineDates = useMemo(() => {
+    return pandemicHistory.map((p) => String(p.date));
   }, [pandemicHistory]);
 
-  // Loading and Error consolidated states
-  const isLoading = 
-    isLoadingCountries || 
-    isLoadingOutbreaks || 
-    isLoadingRisk || 
-    isLoadingAlerts || 
-    isLoadingPandemicHistory || 
-    isLoadingVaccineHistory || 
-    isLoadingHealthcareHistory || 
-    isLoadingForecasts;
+  const safeTimelineIdx =
+    timelineDates.length > 0
+      ? Math.min(Math.max(0, currentTimelineIndex ?? timelineDates.length - 1), timelineDates.length - 1)
+      : 0;
 
-  const isError = 
-    isErrorCountries || 
-    isErrorOutbreaks || 
-    isErrorRisk || 
-    isErrorAlerts || 
-    isErrorPandemicHistory || 
-    isErrorVaccineHistory || 
-    isErrorHealthcareHistory || 
-    isErrorForecasts;
-
-  const handleManualRetry = () => {
-    refetchCountries();
-    refetchOutbreaks();
-    refetchRisk();
-    refetchAlerts();
-    refetchPandemicHistory();
-    refetchVaccineHistory();
-    refetchHealthcareHistory();
-    refetchForecasts();
-  };
-
-  // Render professional WHO loading screen
-  if (isLoading) {
-    return (
-      <div className="relative w-screen h-screen overflow-hidden bg-[#F5F7FA] flex flex-col items-center justify-center font-sans">
-        <div className="bg-white border border-slate-200 p-8 rounded-lg flex flex-col items-center gap-6 max-w-md text-center shadow-md relative z-10">
-          <div className="w-12 h-12 rounded-full border-4 border-[#0F4C81] border-r-transparent animate-spin flex items-center justify-center" />
-          <div className="flex flex-col gap-2">
-            <h2 className="text-xs font-bold text-[#0F4C81] uppercase tracking-wider font-mono">
-              Connecting EOC Telemetry Gateway
-            </h2>
-            <p className="text-[10px] text-slate-500 leading-relaxed uppercase">
-              Establishing links and downloading global health surveillance metrics...
-            </p>
-          </div>
-          <div className="w-48 h-1 bg-slate-100 rounded-full overflow-hidden relative">
-            <div className="h-full bg-[#0F4C81] w-1/3 animate-pulse" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Render professional WHO connection error screen
-  if (isError) {
-    return (
-      <div className="relative w-screen h-screen overflow-hidden bg-[#F5F7FA] flex flex-col items-center justify-center font-sans">
-        <div className="bg-white border border-[#D32F2F]/20 p-8 rounded-lg flex flex-col items-center gap-5 max-w-md text-center shadow-md relative z-10 bg-red-50/10">
-          <div className="w-12 h-12 rounded-full border-2 border-[#D32F2F] flex items-center justify-center bg-red-50">
-            <span className="text-lg text-[#D32F2F] font-bold font-mono">!</span>
-          </div>
-          <div className="flex flex-col gap-2">
-            <h2 className="text-xs font-bold text-[#D32F2F] uppercase tracking-wider font-mono">
-              EOC Telemetry Link Refused
-            </h2>
-            <p className="text-[10.5px] text-slate-500 leading-relaxed font-medium">
-              Connection to primary public health data node timed out. Ensure the backend FastAPI server processes are online.
-            </p>
-          </div>
-          <button
-            onClick={handleManualRetry}
-            className="px-4 py-2 bg-[#D32F2F] text-white text-[10px] font-bold uppercase tracking-wider rounded hover:bg-[#B71C1C] transition-all shadow-sm"
-          >
-            Retry Telemetry Synchronisation
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // --- TELEMETRY CALCULATIONS & NORMALIZATION ---
-
-  // Dynamic EOC dates scrubber mapping
-  const timelineDates = pandemicHistory && pandemicHistory.length > 0 
-    ? pandemicHistory.map((p: any) => p.date) 
-    : FALLBACK_DATES;
-
-  const activeIndex = Math.min(timelineIndex, timelineDates.length - 1);
-
-  // Synchronized active metrics for overlays
-  const activeCountryName = countriesData?.find((c: any) => c.code === selectedCode)?.name || "United States";
-  
-  const latestVax = vaccineHistory && vaccineHistory[activeIndex] ? vaccineHistory[activeIndex] : null;
-  const latestVaxPct = latestVax ? latestVax.population_vaccinated_pct : 0.0;
-  
-  const latestHc = healthcareHistory && healthcareHistory[activeIndex] ? healthcareHistory[activeIndex] : null;
-  const latestStressIndex = latestHc ? latestHc.hospital_stress_index : 0.0;
-
-  const projectedHerdImmunityDays = latestVax && latestVax.projected_herd_immunity_date 
-    ? Math.max(0, Math.ceil((new Date(latestVax.projected_herd_immunity_date).getTime() - new Date(latestVax.date).getTime()) / (1000 * 60 * 60 * 24)))
-    : null;
-
-  // 1. Gather historical data timeline for charts
-  const getHistoricalChartData = (): HistoricalDataPoint[] => {
-    if (!pandemicHistory || !vaccineHistory || !healthcareHistory) return [];
-    
-    const data: HistoricalDataPoint[] = [];
-    const maxIdx = Math.min(activeIndex, pandemicHistory.length - 1);
-    
-    for (let i = 0; i <= maxIdx; i++) {
-      const p = pandemicHistory[i];
-      const v = vaccineHistory[i] || { population_vaccinated_pct: 0.0 };
-      const h = healthcareHistory[i] || { occupied_icu_beds: 0, hospital_stress_index: 0.0 };
-      
-      data.push({
-        date: p.date,
-        cases: p.active_cases,
-        deaths: p.cumulative_deaths,
-        vaccinationPct: v.population_vaccinated_pct,
-        icuOccupancy: h.occupied_icu_beds,
-        hospitalStress: h.hospital_stress_index
-      });
-    }
-    return data;
-  };
-
-  // 2. Gather country threat level classifications for world map shading
-  const getCountriesThreatLevels = (): Record<string, string> => {
-    const levels: Record<string, string> = {};
-    if (riskScoresData) {
-      riskScoresData.forEach((r: any) => {
-        const risk = r.overall_risk_score;
-        if (risk > 75) levels[r.country_code] = "CRITICAL";
-        else if (risk > 45) levels[r.country_code] = "HIGH";
-        else if (risk > 25) levels[r.country_code] = "ELEVATED";
-        else levels[r.country_code] = "LOW";
-      });
-    }
-    return levels;
-  };
-
-  // 3. Gather active case loads for map hotspot circles sizing
-  const getCountriesActiveCases = (): Record<string, number> => {
-    const cases: Record<string, number> = {};
-    if (outbreaksData) {
-      outbreaksData.forEach((o: any) => {
-        cases[o.country_code] = o.active_cases;
-      });
-    }
-    return cases;
-  };
-
-  // 4. Calculate global composite threat average
-  const calculateGlobalThreatIndex = (): number => {
-    if (!riskScoresData || riskScoresData.length === 0) return 0.0;
-    let total = 0;
-    riskScoresData.forEach((r: any) => {
-      total += r.overall_risk_score;
-    });
-    return total / riskScoresData.length;
-  };
-
-  const globalThreatIndex = calculateGlobalThreatIndex();
-  
-  // 5. Count of highly stressed active sectors
-  const activeHotspotsCount = riskScoresData 
-    ? riskScoresData.filter((r: any) => r.overall_risk_score > 45).length 
-    : 0;
-
-  // 6. Map snake_case database alerts into camelCase React props format
-  const mappedAlerts: SystemAlert[] = alertsData 
-    ? alertsData.map((al: any) => ({
-        id: al.id,
-        countryCode: al.country_code,
-        countryName: al.country_name,
-        type: al.type,
-        severity: al.severity,
-        title: al.title,
-        message: al.message,
-        timestamp: al.timestamp,
-        isResolved: al.is_resolved
-      })) 
-    : [];
-
-  const criticalAlertStrings = mappedAlerts.map(
-    al => `${al.countryName ? `[${al.countryName.toUpperCase()}] ` : ""}${al.title}`
+  // Global KPI Computations strictly from real DB records
+  const globalActiveCases = useMemo(
+    () => liveOutbreaks.reduce((acc, o) => acc + (o.active_cases || 0), 0),
+    [liveOutbreaks]
   );
+  const globalCumulativeDeaths = useMemo(
+    () => liveOutbreaks.reduce((acc, o) => acc + (o.cumulative_deaths || 0), 0),
+    [liveOutbreaks]
+  );
+  const activeHotspotsCount = useMemo(
+    () =>
+      liveOutbreaks.filter(
+        (o) =>
+          o.threat_level?.toUpperCase() === "CRITICAL" ||
+          o.threat_level?.toUpperCase() === "HIGH"
+      ).length,
+    [liveOutbreaks]
+  );
+  const globalThreatIndex = useMemo(() => {
+    if (riskScores.length === 0) return 0;
+    const sum = riskScores.reduce((acc, r) => acc + (r.overall_risk_score || 0), 0);
+    return sum / riskScores.length;
+  }, [riskScores]);
 
-  // 7. Divide AI forecasts by model types
-  const lstmPredictions: ModelPrediction[] = forecastsData 
-    ? forecastsData
-        .filter((f: any) => f.model_name === "LSTM-Neural")
-        .map((f: any) => ({
-          horizon: Math.ceil((new Date(f.target_date).getTime() - new Date(f.forecast_date).getTime()) / (1000 * 60 * 60 * 24)),
-          targetDate: f.target_date,
-          predictedCases: f.predicted_cases,
-          confidenceLower: f.confidence_lower,
-          confidenceUpper: f.confidence_upper,
-          explanation: f.trend_explanation
-        })) 
-    : [];
+  const latestHc = healthcareHistory[healthcareHistory.length - 1] || null;
+  const activeCountryRisk = countryRiskMap[effectiveCountryCode];
 
-  const prophetPredictions: ModelPrediction[] = forecastsData 
-    ? forecastsData
-        .filter((f: any) => f.model_name === "Prophet-Ensemble")
-        .map((f: any) => ({
-          horizon: Math.ceil((new Date(f.target_date).getTime() - new Date(f.forecast_date).getTime()) / (1000 * 60 * 60 * 24)),
-          targetDate: f.target_date,
-          predictedCases: f.predicted_cases,
-          confidenceLower: f.confidence_lower,
-          confidenceUpper: f.confidence_upper,
-          explanation: f.trend_explanation
-        })) 
-    : [];
-
-  const handleCountrySelection = (code: string) => {
-    setSelectedCode(code);
+  const handleRefreshAll = async () => {
+    await Promise.all([
+      refetchLive(),
+      refetchAlerts(),
+      refetchSources(),
+      refetchForecasts(),
+      queryClient.invalidateQueries({ queryKey: ["riskScores"] }),
+      queryClient.invalidateQueries({ queryKey: ["countryHistory", effectiveCountryCode] }),
+      queryClient.invalidateQueries({ queryKey: ["vaccineHistory", effectiveCountryCode] }),
+      queryClient.invalidateQueries({ queryKey: ["healthcareHistory", effectiveCountryCode] }),
+      queryClient.invalidateQueries({ queryKey: ["riskExplain", effectiveCountryCode] }),
+      queryClient.invalidateQueries({ queryKey: ["mlAnomalies", effectiveCountryCode] }),
+    ]);
   };
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#F5F7FA]">
-      {/* 1. TOP Threat Banner Control Deck */}
+    <div className="min-h-screen bg-[#060D1A] text-slate-100 flex flex-col">
+      {/* Sticky Command Header */}
       <ThreatBanner
-        selectedCountryName={activeCountryName}
-        selectedCountryCode={selectedCode}
+        selectedCountryName={selectedCountryName}
+        selectedCountryCode={effectiveCountryCode}
         globalThreatIndex={globalThreatIndex}
         activeHotspotsCount={activeHotspotsCount}
-        criticalAlerts={criticalAlertStrings}
+        monitoredCountriesCount={countries.length || liveOutbreaks.length}
+        activeAlertsCount={alerts.length}
+        availableSourcesCount={ingestionStatus?.available_sources ?? 0}
+        totalSourcesCount={ingestionStatus?.total_sources ?? 0}
+        lastUpdatedTimestamp={ingestionStatus?.last_successful_global_sync ?? null}
         showVaxIntel={showVaxIntel}
-        onVaxIntelToggle={() => setShowVaxIntel(!showVaxIntel)}
+        onVaxIntelToggle={() => setShowVaxIntel((v) => !v)}
         showHcIntel={showHcIntel}
-        onHcIntelToggle={() => setShowHcIntel(!showHcIntel)}
+        onHcIntelToggle={() => setShowHcIntel((v) => !v)}
         showAdvisor={showAdvisor}
-        onAdvisorToggle={() => setShowAdvisor(!showAdvisor)}
+        onAdvisorToggle={() => setShowAdvisor((v) => !v)}
+        showSourcesDrawer={showSourcesDrawer}
+        onSourcesToggle={() => setShowSourcesDrawer((v) => !v)}
+        onRefreshAll={handleRefreshAll}
+        isRefreshing={isFetchingLive}
       />
 
-      {/* 2. CENTER Vector projection World Map */}
-      <WorldMap
-        selectedCountryCode={selectedCode}
-        onCountrySelect={handleCountrySelection}
-        countryThreatLevels={getCountriesThreatLevels()}
-        countryActiveCases={getCountriesActiveCases()}
-      />
+      {/* Main Command Workspace */}
+      <main className="max-w-[1680px] w-full mx-auto px-3 sm:px-5 py-4 flex flex-col gap-4 flex-1">
+        {/* Global Sync / API Connection Error Banner */}
+        {isErrorLive && (
+          <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>
+                Unable to retrieve live outbreak telemetry from backend API. Verify the FastAPI server is running.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleRefreshAll()}
+              className="px-3 py-1 rounded bg-rose-500/20 border border-rose-500/40 font-bold hover:bg-rose-500/30"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
-      {/* 3. LEFT Floating Outbreak Feed */}
-      <OutbreakFeed
-        alerts={mappedAlerts}
-        onAlertClick={handleCountrySelection}
-        token={token}
-      />
+        {/* Collapsible Data Sources & Freshness Monitor */}
+        {showSourcesDrawer && (
+          <DataSourcesPanel
+            ingestionStatus={ingestionStatus}
+            isLoading={isLoadingSources}
+            isError={isErrorSources}
+            onRetry={() => refetchSources()}
+            onClose={() => setShowSourcesDrawer(false)}
+          />
+        )}
 
-      {/* 4. RIGHT Floating AI Forecast Engine */}
-      <ForecastPanel
-        countryName={activeCountryName}
-        countryCode={selectedCode}
-        historicalData={getHistoricalChartData()}
-        lstmPredictions={lstmPredictions}
-        prophetPredictions={prophetPredictions}
-        latestVaxPct={latestVaxPct}
-        latestStressIndex={latestStressIndex}
-        projectedHerdImmunityDays={latestVaxPct >= 80 ? null : projectedHerdImmunityDays}
-        token={token}
-      />
+        {/* Row 1: Functional Command Filters + Global Overview KPIs */}
+        <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+          {/* Command Filter Bar */}
+          <div className="xl:col-span-5 eoc-panel p-3.5 flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                <Filter className="w-3.5 h-3.5" /> Global Situation Filters
+              </span>
+              <span className="tech-mono text-[10px] text-slate-400">
+                Window: {timeWindowDays === 0 ? "ALL HISTORY" : `LAST ${timeWindowDays} DAYS`}
+              </span>
+            </div>
 
-      {/* 4.5 VACCINE INTELLIGENCE OVERLAY */}
-      {showVaxIntel && (
-        <VaccineIntelligence
-          countryCode={selectedCode}
-          countryName={activeCountryName}
-          latestVaxPct={latestVaxPct}
-          projectedHerdImmunityDays={latestVaxPct >= 80 ? null : projectedHerdImmunityDays}
-          onClose={() => setShowVaxIntel(false)}
-        />
-      )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="text-[10px] text-slate-400 block mb-1">Active Sector / Country</label>
+                <select
+                  aria-label="Select Country"
+                  value={effectiveCountryCode}
+                  onChange={(e) => {
+                    setSelectedCountryCode(e.target.value);
+                    setCurrentTimelineIndex(null);
+                  }}
+                  className="w-full bg-[#060D1A] border border-[#1E2E4A] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-400"
+                >
+                  {countries.length === 0 ? (
+                    <option value={effectiveCountryCode}>{effectiveCountryCode}</option>
+                  ) : (
+                    countries.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name} ({c.code})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
 
-      {/* 4.6 HEALTHCARE CAPACITY OVERLAY */}
-      {showHcIntel && (
-        <HealthcareCapacity
-          countryCode={selectedCode}
-          countryName={activeCountryName}
-          totalIcuBeds={latestHc ? latestHc.total_icu_beds : 0}
-          occupiedIcuBeds={latestHc ? latestHc.occupied_icu_beds : 0}
-          ventilatorUtilizationRate={latestHc ? latestHc.ventilator_utilization_rate : 0.0}
-          ppeSupplyDays={latestHc ? latestHc.ppe_supply_days : 0}
-          healthcareWorkersInfected={latestHc ? latestHc.healthcare_workers_infected : 0}
-          hospitalStressIndex={latestStressIndex}
-          onClose={() => setShowHcIntel(false)}
-        />
-      )}
+              <div>
+                <label className="text-[10px] text-slate-400 block mb-1">Threat Tier Filter</label>
+                <select
+                  aria-label="Filter Threat Level"
+                  value={threatFilter}
+                  onChange={(e) => setThreatFilter(e.target.value)}
+                  className="w-full bg-[#060D1A] border border-[#1E2E4A] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-400"
+                >
+                  {["ALL", "CRITICAL", "HIGH", "ELEVATED", "LOW"].map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl === "ALL" ? "All Threat Tiers" : lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-      {/* 4.7 SECURE RAG ADVISOR OVERLAY */}
+              <div>
+                <label className="text-[10px] text-slate-400 block mb-1">Source Freshness</label>
+                <button
+                  type="button"
+                  onClick={() => setShowSourcesDrawer((s) => !s)}
+                  className="w-full bg-[#060D1A] border border-[#1E2E4A] hover:border-cyan-400 rounded px-2.5 py-1.5 text-left flex items-center justify-between text-slate-200"
+                >
+                  <span className="truncate flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    {ingestionStatus
+                      ? `${ingestionStatus.available_sources}/${ingestionStatus.total_sources} Feeds`
+                      : "Inspect Sources"}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 4 Global Overview KPI Cards */}
+          <div className="xl:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="eoc-panel p-3 flex flex-col justify-between">
+              <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
+                <Globe className="w-3.5 h-3.5 text-cyan-400" /> Monitored Sectors
+              </span>
+              <span className="tech-mono text-2xl font-extrabold text-slate-100 mt-1">
+                {countries.length || liveOutbreaks.length || "—"}
+              </span>
+              <span className="text-[10px] text-slate-400">
+                {activeHotspotsCount} High/Critical zones
+              </span>
+            </div>
+
+            <div className="eoc-panel p-3 flex flex-col justify-between">
+              <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
+                <Activity className="w-3.5 h-3.5 text-amber-400" /> Global Active Cases
+              </span>
+              <span className="tech-mono text-xl sm:text-2xl font-extrabold text-amber-300 mt-1">
+                {isLoadingLive ? "..." : globalActiveCases.toLocaleString()}
+              </span>
+              <span className="text-[10px] text-slate-400">Reported across DB feeds</span>
+            </div>
+
+            <div className="eoc-panel p-3 flex flex-col justify-between">
+              <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
+                <Users className="w-3.5 h-3.5 text-rose-400" /> Cumulative Deaths
+              </span>
+              <span className="tech-mono text-xl sm:text-2xl font-extrabold text-rose-400 mt-1">
+                {isLoadingLive ? "..." : globalCumulativeDeaths.toLocaleString()}
+              </span>
+              <span className="text-[10px] text-slate-400">Verified database totals</span>
+            </div>
+
+            <div className="eoc-panel p-3 flex flex-col justify-between">
+              <span className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
+                <ShieldAlert className="w-3.5 h-3.5 text-cyan-400" /> {effectiveCountryCode} Risk Score
+              </span>
+              <span className="tech-mono text-2xl font-extrabold text-cyan-300 mt-1">
+                {activeCountryRisk !== undefined ? `${activeCountryRisk.toFixed(1)}` : "N/A"}
+              </span>
+              <span className="text-[10px] text-slate-400">Composite 0-100 index</span>
+            </div>
+          </div>
+        </section>
+
+        {/* Row 2: Primary Command Center Operations Grid (Map + Outbreaks/Anomalies + Country Intelligence) */}
+        <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Left: Surveillance Alerts, Multi-Disease Intel & Isolation Forest Anomalies */}
+          <div className="xl:col-span-3 order-2 xl:order-1">
+            <OutbreakFeed
+              alerts={alerts}
+              onAlertClick={(code) => {
+                setSelectedCountryCode(code);
+                setCurrentTimelineIndex(null);
+              }}
+              selectedCountryCode={effectiveCountryCode}
+              selectedCountryName={selectedCountryName}
+              token={token}
+              diseaseFilter={diseaseFilter}
+              onDiseaseFilterChange={setDiseaseFilter}
+              isLoadingAlerts={isLoadingAlerts}
+              isErrorAlerts={isErrorAlerts}
+            />
+          </div>
+
+          {/* Center: Interactive World Outbreak Map + Historical Timeline */}
+          <div className="xl:col-span-5 order-1 xl:order-2 flex flex-col gap-4">
+            <WorldMap
+              countries={countries}
+              selectedCountryCode={effectiveCountryCode}
+              onCountrySelect={(code) => {
+                setSelectedCountryCode(code);
+                setCurrentTimelineIndex(null);
+              }}
+              countryThreatLevels={countryThreatLevels}
+              countryActiveCases={countryActiveCases}
+              countryRiskScores={countryRiskMap}
+              threatFilter={threatFilter}
+              isLoading={isLoadingCountries || isLoadingLive}
+            />
+
+            <TimelineControl
+              dates={timelineDates}
+              currentIndex={safeTimelineIdx}
+              onIndexChange={setCurrentTimelineIndex}
+              timeWindowDays={timeWindowDays}
+              onTimeWindowChange={setTimeWindowDays}
+            />
+          </div>
+
+          {/* Right: Country Intelligence, ML Forecasts & Genomic Variants */}
+          <div className="xl:col-span-4 order-3">
+            <ForecastPanel
+              countryCode={effectiveCountryCode}
+              countryName={selectedCountryName}
+              pandemicHistory={pandemicHistory}
+              vaccineHistory={vaccineHistory}
+              forecasts={forecasts}
+              onRefreshForecasts={() => refetchForecasts()}
+              token={token}
+              timeWindowDays={timeWindowDays}
+              isLoadingHistory={isLoadingHistory}
+            />
+          </div>
+        </section>
+
+        {/* Row 3: Transparent Risk Factor Attribution */}
+        <section>
+          <RiskExplanationPanel
+            selectedCountryCode={effectiveCountryCode}
+            selectedCountryName={selectedCountryName}
+            riskScores={riskScores}
+            onCountrySelect={(code) => {
+              setSelectedCountryCode(code);
+              setCurrentTimelineIndex(null);
+            }}
+            token={token}
+          />
+        </section>
+
+        {/* Row 4: Healthcare Capacity & Vaccine Intelligence Dashboards */}
+        {showHcIntel && (
+          <section>
+            <HealthcareCapacity
+              countryCode={effectiveCountryCode}
+              countryName={selectedCountryName}
+              totalIcuBeds={latestHc?.total_icu_beds ?? 0}
+              occupiedIcuBeds={latestHc?.occupied_icu_beds ?? 0}
+              ventilatorUtilizationRate={latestHc?.ventilator_utilization_rate ?? 0}
+              ppeSupplyDays={latestHc?.ppe_supply_days ?? null}
+              healthcareWorkersInfected={latestHc?.healthcare_workers_infected ?? 0}
+              hospitalStressIndex={latestHc?.hospital_stress_index ?? 0}
+              history={healthcareHistory}
+              isLoading={isLoadingHc}
+              isError={isErrorHc}
+              onClose={() => setShowHcIntel(false)}
+            />
+          </section>
+        )}
+
+        {showVaxIntel && (
+          <section>
+            <VaccineIntelligence
+              countryCode={effectiveCountryCode}
+              countryName={selectedCountryName}
+              vaccineHistory={vaccineHistory}
+              countries={countries}
+              token={token}
+              isLoading={isLoadingVax}
+              onClose={() => setShowVaxIntel(false)}
+            />
+          </section>
+        )}
+      </main>
+
+      {/* AI Pandemic Advisor Drawer Modal */}
       {showAdvisor && (
         <ChatTerminal
-          token={token}
           onClose={() => setShowAdvisor(false)}
+          selectedCountryName={selectedCountryName}
+          selectedCountryCode={effectiveCountryCode}
+          token={token}
         />
       )}
 
-      {/* 5. BOTTOM Scrubber Timeline Control */}
-      <TimelineControl
-        dates={timelineDates}
-        currentIndex={activeIndex}
-        onIndexChange={(idx) => setTimelineIndex(idx)}
-      />
+      {/* Floating Quick Action to launch AI Advisor */}
+      {!showAdvisor && (
+        <button
+          type="button"
+          onClick={() => setShowAdvisor(true)}
+          className="fixed bottom-5 right-5 z-40 px-4 py-2.5 rounded-full bg-[#0B1526] hover:bg-[#111E33] border border-cyan-500/50 text-cyan-200 shadow-2xl flex items-center gap-2 text-xs font-bold transition-transform hover:scale-105"
+        >
+          <Bot className="w-4 h-4 text-cyan-400" />
+          AI Pandemic Advisor
+        </button>
+      )}
     </div>
   );
 }

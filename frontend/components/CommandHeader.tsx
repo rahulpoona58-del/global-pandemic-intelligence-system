@@ -103,7 +103,7 @@ export default function CommandHeader({
         <div className={`flex items-center gap-3 border px-4 py-1.5 rounded text-xs font-mono tracking-widest ${threatColor}`}>
           <ShieldAlert className="w-4 h-4" />
           <span>
-            {threatLabel} // VULNERABILITY_INDEX: {globalThreatIndex.toFixed(1)}
+            {threatLabel} {"//"} VULNERABILITY_INDEX: {globalThreatIndex.toFixed(1)}
           </span>
         </div>
 

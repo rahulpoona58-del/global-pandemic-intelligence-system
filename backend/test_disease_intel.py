@@ -5,6 +5,7 @@ from backend.database.session import SessionLocal
 from backend.database.models import NewsReport, VerificationResult, EvidenceSource, VerificationHistory
 from backend.services.claim_extractor import ClaimExtractor
 from backend.services.verification_engine import VerificationEngine
+from backend.test_auth_helpers import ensure_test_operator
 
 class TestDiseaseIntelligencePlatform(unittest.TestCase):
     """
@@ -14,6 +15,13 @@ class TestDiseaseIntelligencePlatform(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
         self.db = SessionLocal()
+        admin_email, admin_password = ensure_test_operator("administrator")
+        login_resp = self.client.post(
+            "/api/auth/login",
+            json={"email": admin_email, "password": admin_password},
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        self.auth_headers = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 
     def tearDown(self):
         self.db.close()
@@ -73,8 +81,14 @@ class TestDiseaseIntelligencePlatform(unittest.TestCase):
         self.assertEqual(resp_detail.status_code, 200)
         self.assertEqual(resp_detail.json()["id"], target_id)
 
-        # 3. Post verification cycle
-        resp_verify = self.client.post("/api/verify", json={"news_report_id": target_id})
+        # 3. Post verification cycle (unauthenticated rejected, authenticated succeeds)
+        unauth_verify = self.client.post("/api/verify", json={"news_report_id": target_id})
+        self.assertEqual(unauth_verify.status_code, 401)
+        resp_verify = self.client.post(
+            "/api/verify",
+            json={"news_report_id": target_id},
+            headers=self.auth_headers,
+        )
         self.assertEqual(resp_verify.status_code, 200)
         v_result = resp_verify.json()
         self.assertEqual(v_result["news_report_id"], target_id)

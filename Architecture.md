@@ -35,17 +35,17 @@ graph TD
         API_Mut[/api/mutations] --> DB
         API_News[/api/news] --> DB
         API_Verify[/api/verify] --> Verify
-        API_Chat[/api/chat] --> RAG
+        API_Chat[/api/advisor/chat] --> RAG
     end
 
     subgraph Frontend EOC Dashboard
-        Map[Mapbox GL Map Canvas] --> API_Risk
+        Map[World Outbreak Surveillance Map] --> API_Risk
         Feed[Outbreak Feed & AI Verification] --> API_News
         Feed --> API_Verify
         Forecast[Forecast & Genetics Panels] --> API_Mut
         Advisor[AI Chat Terminal Overlay] --> API_Chat
     end
-    
+
     style LLM fill:#e0f2fe,stroke:#0369a1,stroke-width:2px
     style DB fill:#f1f5f9,stroke:#475569,stroke-width:2px
 ```

@@ -1,6 +1,6 @@
 import uuid
-from datetime import date
-from sqlalchemy import ForeignKey, Integer, Float, Date, String, UniqueConstraint
+from datetime import date, datetime, timezone
+from sqlalchemy import ForeignKey, Integer, Float, Date, DateTime, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from backend.database.base import Base, AuditMixin
@@ -67,6 +67,27 @@ class PandemicMetric(Base, AuditMixin):
         default="LOW",  # LOW, ELEVATED, HIGH, CRITICAL
         nullable=False,
         index=True
+    )
+    disease: Mapped[str] = mapped_column(
+        String(100),
+        default="COVID-19",
+        server_default="COVID-19",
+        nullable=False,
+        index=True
+    )
+    source_name: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+        index=True
+    )
+    source_url: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True
+    )
+    collected_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=True
     )
 
     # Relationships

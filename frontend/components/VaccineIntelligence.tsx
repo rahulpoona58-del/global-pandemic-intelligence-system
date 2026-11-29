@@ -1,235 +1,240 @@
 "use client";
 
-import React, { useState } from "react";
-import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, BarChart, Bar, Cell } from "recharts";
-import { Shield, Sparkles, X, TrendingUp } from "lucide-react";
-import { motion } from "framer-motion";
+import React, { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Info, Loader2, ShieldCheck, Syringe, Users, X } from "lucide-react";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { fetchEOC, type CountryRecord } from "@/lib/api";
 
 interface VaccineIntelligenceProps {
   countryCode: string;
   countryName: string;
-  latestVaxPct: number;
-  projectedHerdImmunityDays: number | null;
-  onClose: () => void;
+  vaccineHistory: any[];
+  countries?: CountryRecord[];
+  token: string;
+  isLoading?: boolean;
+  onClose?: () => void;
 }
-
-const COMPARISON_DATA = [
-  { code: "USA", name: "United States", coverage: 74.2 },
-  { code: "BRA", name: "Brazil", coverage: 78.8 },
-  { code: "IND", name: "India", coverage: 68.5 },
-  { code: "GBR", name: "United Kingdom", coverage: 81.1 },
-  { code: "DEU", name: "Germany", coverage: 80.5 },
-  { code: "ZAF", name: "South Africa", coverage: 40.0 },
-  { code: "JPN", name: "Japan", coverage: 81.4 },
-  { code: "AUS", name: "Australia", coverage: 84.2 },
-];
 
 export default function VaccineIntelligence({
   countryCode,
   countryName,
-  latestVaxPct,
-  projectedHerdImmunityDays,
-  onClose
+  vaccineHistory,
+  countries = [],
+  token,
+  isLoading = false,
+  onClose,
 }: VaccineIntelligenceProps) {
-  const [activeTab, setActiveTab] = useState<"DECAY" | "EFFECTIVENESS">("DECAY");
+  // Fetch live vaccine coverage snapshots for top comparison countries (strictly real backend records)
+  const comparisonCodes = useMemo(() => {
+    const codes = [countryCode, ...countries.map((c) => c.code)];
+    return Array.from(new Set(codes.filter(Boolean))).slice(0, 6);
+  }, [countryCode, countries]);
 
-  const getDecayForecast = () => {
-    const data = [];
-    const baseProtection = latestVaxPct > 75 ? 85.0 : 65.0;
-    const decayFactor = countryCode === "ZAF" ? 0.985 : (countryCode === "BRA" ? 0.991 : 0.994);
+  const { data: comparisonRows = [], isLoading: isLoadingCompare } = useQuery({
+    queryKey: ["vaccineComparison", comparisonCodes.join(",")],
+    queryFn: async () => {
+      const results = await Promise.all(
+        comparisonCodes.map(async (code) => {
+          try {
+            const rows = await fetchEOC<any[]>(`/api/vaccines/country/${code}?limit=50`, token);
+            const latest = rows[rows.length - 1];
+            if (!latest) return null;
+            return {
+              code,
+              coveragePct: Number((latest.population_vaccinated_pct ?? 0).toFixed(1)),
+              doses: Number(latest.doses_administered ?? 0),
+            };
+          } catch {
+            return null;
+          }
+        })
+      );
+      return results.filter(Boolean) as Array<{ code: string; coveragePct: number; doses: number }>;
+    },
+    enabled: comparisonCodes.length > 0,
+    staleTime: 60000,
+  });
 
-    for (let day = 0; day <= 180; day += 30) {
-      const standardy = baseProtection * Math.pow(decayFactor, day);
-      const boosted = day >= 90 
-        ? Math.min(95.0, standardy + (40 * Math.pow(0.99, day - 90))) 
-        : standardy;
+  const latest = vaccineHistory[vaccineHistory.length - 1] || null;
 
-      data.push({
-        day: `D+${day}`,
-        standard: Math.round(standardy * 10) / 10,
-        boosterCampaign: Math.round(boosted * 10) / 10
-      });
-    }
-    return data;
-  };
-
-  const decayData = getDecayForecast();
-
-  const getEffectivenessCoefficients = () => {
-    switch (countryCode) {
-      case "ZAF":
-        return [
-          { name: "mRNA-Base EOC", efficacy: 42.0, evasion: "BA.6.12 High Immune Evasion" },
-          { name: "mRNA-Booster V2", efficacy: 75.0, evasion: "BA.6.12 High Immune Evasion" },
-          { name: "Adeno-Vector V1", efficacy: 30.0, evasion: "BA.6.12 High Immune Evasion" },
-          { name: "Protein-Subunit", efficacy: 50.0, evasion: "BA.6.12 High Immune Evasion" }
-        ];
-      case "IND":
-        return [
-          { name: "mRNA-Base EOC", efficacy: 70.0, evasion: "Delta-III Mutant Strain" },
-          { name: "mRNA-Booster V2", efficacy: 88.0, evasion: "Delta-III Mutant Strain" },
-          { name: "Adeno-Vector V1", efficacy: 62.0, evasion: "Delta-III Mutant Strain" },
-          { name: "Protein-Subunit", efficacy: 68.0, evasion: "Delta-III Mutant Strain" }
-        ];
-      default:
-        return [
-          { name: "mRNA-Base EOC", efficacy: 65.0, evasion: "Omicron Wildtype" },
-          { name: "mRNA-Booster V2", efficacy: 84.0, evasion: "Omicron Wildtype" },
-          { name: "Adeno-Vector V1", efficacy: 55.0, evasion: "Omicron Wildtype" },
-          { name: "Protein-Subunit", efficacy: 62.0, evasion: "Omicron Wildtype" }
-        ];
-    }
-  };
-
-  const effectivenessData = getEffectivenessCoefficients();
+  const trajectoryData = useMemo(() => {
+    return (vaccineHistory || []).slice(-30).map((v) => ({
+      date: String(v.date).slice(5),
+      coveragePct: Number((v.population_vaccinated_pct ?? 0).toFixed(1)),
+      fullyVaccinated: v.people_fully_vaccinated ?? 0,
+    }));
+  }, [vaccineHistory]);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.96, x: 20 }}
-      animate={{ opacity: 1, scale: 1, x: 0 }}
-      exit={{ opacity: 0, scale: 0.96, x: 20 }}
-      transition={{ duration: 0.2 }}
-      className="absolute top-28 right-[24.5rem] bottom-6 w-80 z-40 flex flex-col gap-3 pointer-events-auto"
-    >
-      {/* 1. Header Component */}
-      <div className="bg-white border border-slate-200 p-4 rounded-lg flex flex-col gap-1.5 shadow-md shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Shield className="w-4 h-4 text-[#0F4C81]" />
-            <h2 className="font-bold text-xs text-[#0F4C81] tracking-wider uppercase font-mono">
-              Vaccination Intelligence
-            </h2>
+    <div className="eoc-panel p-4 flex flex-col gap-4">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#1E2E4A] pb-3">
+        <div className="flex items-center gap-2">
+          <Syringe className="w-4 h-4 text-emerald-400" />
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100">
+              Vaccine Intelligence Monitor · {countryName} ({countryCode})
+            </h3>
+            <p className="text-[10px] text-slate-400">
+              Observed immunization rollout, population coverage, and cross-country comparison
+            </p>
           </div>
-          <button
-            onClick={onClose}
-            className="w-6 h-6 rounded bg-slate-50 border border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-all flex items-center justify-center"
-            title="Close Vaccine Intel Overlay"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
-        <p className="text-[10px] text-slate-500 leading-normal font-medium">
-          Comparative immunization coverage, booster timelines, and antibody neutralisation decay curves.
-        </p>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close vaccine intelligence panel"
+            className="p-1.5 rounded bg-[#060D1A] border border-[#1E2E4A] text-slate-400 hover:text-slate-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
-      {/* 2. Main Intelligence HUD Panel */}
-      <div className="flex-1 bg-white border border-slate-200 rounded-lg shadow-md overflow-hidden flex flex-col p-4 gap-3">
-        
-        {/* Country comparison bar chart */}
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[9px] font-bold tracking-wider text-slate-400 uppercase">
-            Global Coverage Index (%)
-          </span>
-          <div className="h-28 bg-slate-50 rounded-lg border border-slate-200 p-1.5">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={COMPARISON_DATA} layout="vertical" margin={{ top: 0, right: 10, left: -25, bottom: 0 }}>
-                <XAxis type="number" stroke="#94a3b8" fontSize={8} tickLine={false} axisLine={false} />
-                <YAxis dataKey="code" type="category" stroke="#475569" fontSize={8} tickLine={false} axisLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    background: "#FFFFFF",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "4px",
-                    fontSize: "9px"
-                  }}
+      {isLoading ? (
+        <div className="py-12 flex flex-col items-center gap-2 text-slate-400">
+          <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />
+          <span className="text-xs font-mono">Loading immunization telemetry...</span>
+        </div>
+      ) : !latest ? (
+        <div className="py-12 flex flex-col items-center justify-center text-center gap-2 text-slate-400">
+          <Info className="w-7 h-7 text-slate-500" />
+          <p className="text-xs font-semibold text-slate-200">
+            No Vaccination Records Stored for {countryName}
+          </p>
+          <p className="text-[11px] text-slate-500 max-w-md">
+            Vaccination metrics are populated directly from ingested OWID/WHO immunization feeds without fabrication.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* KPI Summary + Progress */}
+          <div className="lg:col-span-4 flex flex-col gap-3">
+            <div className="eoc-subcard p-3 flex flex-col gap-2">
+              <span className="text-[10px] text-slate-400 uppercase flex items-center gap-1">
+                <Users className="w-3.5 h-3.5 text-emerald-400" /> Population Coverage
+              </span>
+              <span className="tech-mono text-2xl font-extrabold text-emerald-400">
+                {Number(latest.population_vaccinated_pct ?? 0).toFixed(1)}%
+              </span>
+              <div className="w-full h-2 bg-[#060D1A] border border-[#1E2E4A] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-400 transition-all"
+                  style={{ width: `${Math.min(100, Number(latest.population_vaccinated_pct ?? 0))}%` }}
                 />
-                <Bar dataKey="coverage" radius={2}>
-                  {COMPARISON_DATA.map((entry, idx) => (
-                    <Cell 
-                      key={idx} 
-                      fill={entry.code === countryCode ? "#0F4C81" : "#E2E8F0"} 
-                      stroke={entry.code === countryCode ? "#0F4C81" : "transparent"}
-                      strokeWidth={1}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+              </div>
+              <span className="text-[10px] text-slate-400 tech-mono">
+                Obs Date: {latest.date}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="eoc-subcard p-2.5">
+                <span className="text-[10px] text-slate-400 block">Doses Administered</span>
+                <span className="tech-mono text-sm font-bold text-slate-100">
+                  {Number(latest.doses_administered ?? 0).toLocaleString()}
+                </span>
+              </div>
+              <div className="eoc-subcard p-2.5">
+                <span className="text-[10px] text-slate-400 block">Fully Vaccinated</span>
+                <span className="tech-mono text-sm font-bold text-cyan-300">
+                  {Number(latest.people_fully_vaccinated ?? 0).toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            <div className="eoc-subcard p-2.5 flex items-center justify-between text-[11px]">
+              <span className="text-slate-400 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" /> Herd Threshold Target
+              </span>
+              <span className="tech-mono font-bold text-slate-200">
+                {latest.projected_herd_immunity_date || "Insufficient Velocity"}
+              </span>
+            </div>
           </div>
-        </div>
 
-        {/* Intelligence Tabs (Decay vs Effectiveness) */}
-        <div className="grid grid-cols-2 gap-1 text-[9px] font-bold tracking-wider shrink-0 border-t border-slate-100 pt-3">
-          <button
-            onClick={() => setActiveTab("DECAY")}
-            className={`py-1.5 rounded-md text-center border transition-all ${
-              activeTab === "DECAY"
-                ? "bg-[#0F4C81] border-[#0F4C81] text-white"
-                : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
-            }`}
-          >
-            Immune Decay (180d)
-          </button>
-          <button
-            onClick={() => setActiveTab("EFFECTIVENESS")}
-            className={`py-1.5 rounded-md text-center border transition-all ${
-              activeTab === "EFFECTIVENESS"
-                ? "bg-[#0F4C81] border-[#0F4C81] text-white"
-                : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
-            }`}
-          >
-            Variant Efficacy
-          </button>
-        </div>
+          {/* Middle: Immunization Trend */}
+          <div className="lg:col-span-4 eoc-subcard p-3 flex flex-col gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              Vaccination Rollout Trend (%)
+            </span>
+            <div className="h-[200px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={trajectoryData} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1E2E4A" />
+                  <XAxis dataKey="date" tick={{ fill: "#94A3B8", fontSize: 10 }} />
+                  <YAxis domain={[0, 100]} tick={{ fill: "#94A3B8", fontSize: 10 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "#0B1526",
+                      borderColor: "#1E2E4A",
+                      borderRadius: "8px",
+                      fontSize: "11px",
+                      color: "#F8FAFC",
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="coveragePct"
+                    name="Vaccinated %"
+                    stroke="#10B981"
+                    fill="#10B981"
+                    fillOpacity={0.22}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
 
-        {/* Tab Contents */}
-        <div className="flex-1 overflow-hidden flex flex-col">
-          {activeTab === "DECAY" ? (
-            /* Antibody decay line chart */
-            <div className="flex-1 flex flex-col gap-2 min-h-[120px]">
-              <div className="flex-1 bg-slate-50 rounded-lg border border-slate-200 p-1.5">
+          {/* Right: Live Multi-Country Comparison */}
+          <div className="lg:col-span-4 eoc-subcard p-3 flex flex-col gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              Cross-Country Coverage Comparison
+            </span>
+            {isLoadingCompare ? (
+              <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+                Loading country benchmarks...
+              </div>
+            ) : comparisonRows.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
+                No comparative vaccination records available.
+              </div>
+            ) : (
+              <div className="h-[200px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={decayData} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
-                    <XAxis dataKey="day" stroke="#94a3b8" fontSize={8} tickLine={false} />
-                    <YAxis stroke="#94a3b8" fontSize={8} tickLine={false} domain={[0, 100]} />
+                  <BarChart data={comparisonRows} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1E2E4A" />
+                    <XAxis dataKey="code" tick={{ fill: "#CBD5E1", fontSize: 10 }} />
+                    <YAxis domain={[0, 100]} tick={{ fill: "#94A3B8", fontSize: 10 }} />
                     <Tooltip
                       contentStyle={{
-                        background: "#FFFFFF",
-                        border: "1px solid #e2e8f0",
-                        borderRadius: "4px",
-                        fontSize: "9px"
+                        backgroundColor: "#0B1526",
+                        borderColor: "#1E2E4A",
+                        borderRadius: "8px",
+                        fontSize: "11px",
+                        color: "#F8FAFC",
                       }}
                     />
-                    <Line type="monotone" dataKey="standard" stroke="#D32F2F" strokeWidth={1.5} dot={false} name="Standard" />
-                    <Line type="monotone" dataKey="boosterCampaign" stroke="#2E7D32" strokeWidth={2} dot={false} name="With Boosters" />
-                  </LineChart>
+                    <Bar dataKey="coveragePct" name="Coverage %" fill="#06B6D4" radius={[4, 4, 0, 0]} />
+                  </BarChart>
                 </ResponsiveContainer>
               </div>
-              <div className="text-[9.5px] text-slate-600 flex items-start gap-1 bg-slate-50 border border-slate-200 p-2 rounded-md">
-                <TrendingUp className="w-3.5 h-3.5 text-[#0F4C81] shrink-0 mt-0.5" />
-                <span className="font-medium">Booster campaigns (modeled day 90) restore protection by +40%, offsetting regular mutation decays.</span>
-              </div>
-            </div>
-          ) : (
-            /* Variant Effectiveness table */
-            <div className="flex-1 overflow-y-auto flex flex-col gap-1.5 pr-0.5">
-              {effectivenessData.map((vax, idx) => (
-                <div key={idx} className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 flex flex-col gap-1 text-[9.5px]">
-                  <div className="flex items-center justify-between font-bold text-slate-800">
-                    <span className="flex items-center gap-1 uppercase">
-                      <Sparkles className="w-3 h-3 text-[#0F4C81]" />
-                      {vax.name}
-                    </span>
-                    <span className={vax.efficacy >= 75 ? "text-[#2E7D32]" : (vax.efficacy >= 50 ? "text-[#ED6C02]" : "text-[#D32F2F]")}>
-                      {vax.efficacy}% Efficacy
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-[8.5px] text-slate-400 font-medium uppercase font-mono">
-                    <span>Variant: {vax.evasion}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+            )}
+          </div>
         </div>
-
-        {/* Footer */}
-        <div className="h-4 shrink-0 mt-auto flex items-center justify-between text-[8px] font-bold text-slate-400 tracking-wider uppercase border-t border-slate-100 pt-2">
-          <span>Modeling: Active</span>
-          <span>Target Coverage: 80%</span>
-        </div>
-      </div>
-    </motion.div>
+      )}
+    </div>
   );
 }

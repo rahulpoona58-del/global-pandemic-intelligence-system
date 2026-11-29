@@ -1,9 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, EmailStr, Field
-from datetime import datetime, timezone
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+import os
 import uuid
+import jwt
 
 from backend.database.session import get_db
 from backend.database.models import User
@@ -43,14 +45,13 @@ class PasswordResetConfirm(BaseModel):
     new_password: str = Field(..., min_length=8, description="Minimum 8 characters password")
 
 class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     email: str
     full_name: Optional[str]
     role: str
     is_active: bool
-
-    class Config:
-        from_attributes = True
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -98,7 +99,14 @@ def refresh_token(request: RefreshRequest, db: Session = Depends(get_db)):
         )
 
     user_id = payload.get("sub")
-    user = db.query(User).filter(User.id == user_id).first()
+    try:
+        user_uuid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid subject identifier in refresh token."
+        )
+    user = db.query(User).filter(User.id == user_uuid).first()
     if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -112,33 +120,32 @@ def refresh_token(request: RefreshRequest, db: Session = Depends(get_db)):
 @router.post("/password-reset-request")
 def request_password_reset(request: PasswordResetRequest, db: Session = Depends(get_db)):
     """
-    Initiates a password reset process. Generates a secure, temporary
-    reset token. In a real-world environment, this would email the link.
-    For local testing, we return the token in the API response.
+    Initiates a password reset process by generating a short-lived reset token.
+    Never exposes raw reset tokens in API responses unless ALLOW_INSECURE_RESET_TOKEN_RESPONSE=true.
     """
     user = db.query(User).filter(User.email == request.email.lower()).first()
     if not user:
-        # Prevent user enumeration by returning standard success,
-        # but to help testing let's return a clean success message.
-        return {"message": "If the account exists, an EOC reset token has been registered."}
+        return {
+            "status": "ACCEPTED",
+            "message": "If an active operator account matches this email, reset instructions have been queued."
+        }
 
-    # Generate a temporary access token for reset matching a short expiry of 10 minutes
-    import jwt
     from backend.auth.security import SECRET_KEY, ALGORITHM
     reset_payload = {
         "sub": str(user.id),
         "email": user.email,
-        "exp": datetime.now(timezone.utc) + (10 * 60), # 10 minutes
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=10),
         "type": "reset"
     }
     reset_token = jwt.encode(reset_payload, SECRET_KEY, algorithm=ALGORITHM)
 
-    # Return the token directly to simplify front-end password confirm workflows
-    return {
-        "status": "SUCCESS",
-        "message": "EOC reset token registered successfully.",
-        "reset_token": reset_token
+    response_payload = {
+        "status": "ACCEPTED",
+        "message": "If an active operator account matches this email, reset instructions have been queued."
     }
+    if os.getenv("ALLOW_INSECURE_RESET_TOKEN_RESPONSE", "false").lower() == "true":
+        response_payload["reset_token"] = reset_token
+    return response_payload
 
 
 @router.post("/password-reset-confirm")
@@ -155,7 +162,14 @@ def confirm_password_reset(request: PasswordResetConfirm, db: Session = Depends(
         )
 
     user_id = payload.get("sub")
-    user = db.query(User).filter(User.id == user_id).first()
+    try:
+        user_uuid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Malformed operator identifier in reset token."
+        )
+    user = db.query(User).filter(User.id == user_uuid).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

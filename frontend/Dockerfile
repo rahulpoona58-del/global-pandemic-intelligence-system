@@ -5,8 +5,12 @@ WORKDIR /app
 # Enable high-speed package installations
 ENV NODE_ENV=production
 
+# Optional build-time API URL (leave empty when serving behind Nginx /api proxy)
+ARG NEXT_PUBLIC_API_URL=""
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+
 # Copy package configurations
-COPY package.json ./
+COPY package.json package-lock.json* ./
 
 # Install standard dependencies
 RUN npm install --include=dev --legacy-peer-deps

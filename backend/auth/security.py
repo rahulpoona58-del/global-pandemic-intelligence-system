@@ -1,3 +1,5 @@
+import hmac
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional
@@ -10,11 +12,30 @@ try:
 except ImportError:
     HAS_BCRYPT = False
 
+logger = logging.getLogger("AuthSecurity")
+_DEFAULT_DEV_SECRET = "who-eoc-emergency-tactical-secret-key-2026"
+
 # Environment-driven JWT secrets and variables
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "who-eoc-emergency-tactical-secret-key-2026")
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", _DEFAULT_DEV_SECRET)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+
+
+def validate_security_configuration(environment: Optional[str] = None, secret_key: Optional[str] = None) -> None:
+    """Enforces strong JWT secret configuration in production environments."""
+    env = (environment or os.getenv("ENVIRONMENT", "development")).strip().lower()
+    active_secret = secret_key if secret_key is not None else SECRET_KEY
+    is_default = active_secret == _DEFAULT_DEV_SECRET or len(active_secret) < 32
+    if env in {"production", "prod"} and is_default:
+        raise RuntimeError(
+            "Security error: JWT_SECRET_KEY must be set to a strong >=32-char secret in production."
+        )
+    if is_default:
+        logger.warning(
+            "Using fallback/short JWT_SECRET_KEY in %s mode. Configure JWT_SECRET_KEY before deployment.",
+            env,
+        )
 
 
 # Password Hashing and Verification
@@ -41,7 +62,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         # Fallback verification
         salt = SECRET_KEY[:16]
         expected = "sha256:" + hashlib.sha256((plain_password + salt).encode("utf-8")).hexdigest()
-        return expected == hashed_password
+        return hmac.compare_digest(expected, hashed_password)
     elif HAS_BCRYPT:
         try:
             return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
@@ -49,7 +70,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
             # If bcrypt raises errors (e.g. invalid salt format), try fallback match
             salt = SECRET_KEY[:16]
             expected = "sha256:" + hashlib.sha256((plain_password + salt).encode("utf-8")).hexdigest()
-            return expected == hashed_password
+            return hmac.compare_digest(expected, hashed_password)
     else:
         return False
 

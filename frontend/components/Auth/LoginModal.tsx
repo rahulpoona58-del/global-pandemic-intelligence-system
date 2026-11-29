@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Shield, KeyRound, Mail, AlertTriangle, Eye, EyeOff, Loader2, Globe, Activity, CheckCircle } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as THREE from "three";
+import { fetchEOC, getApiBaseUrl } from "@/lib/api";
 
 interface LoginModalProps {
   onLoginSuccess: (token: string, role: string, email: string, name: string) => void;
@@ -16,113 +17,120 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [mode, setMode] = useState<"login" | "reset_request" | "reset_confirm">("login");
-  const [ssoMethod, setSsoMethod] = useState<string | null>(null);
-  
-  // Password Reset States
+
   const [resetToken, setResetToken] = useState<string>("");
   const [newPassword, setNewPassword] = useState<string>("");
   const [resetSuccess, setResetSuccess] = useState<string>("");
 
+  const [backendStatus, setBackendStatus] = useState<"CHECKING" | "ONLINE" | "OFFLINE">("CHECKING");
+  const [liveStats, setLiveStats] = useState<{ countries: number | null; activeAlerts: number | null }>({
+    countries: null,
+    activeAlerts: null,
+  });
+
   const mountRef = useRef<HTMLDivElement | null>(null);
 
-  // Three.js Globe Initialization
+  // Probe actual backend status and real counts (never display fabricated fallback counts)
+  useEffect(() => {
+    let active = true;
+    const probe = async () => {
+      try {
+        const health = await fetchEOC<any>("/api/health");
+        if (!active) return;
+        setBackendStatus(health?.status === "OPERATIONAL" ? "ONLINE" : "OFFLINE");
+        const [countries, alerts] = await Promise.all([
+          fetchEOC<any[]>("/api/countries").catch(() => null),
+          fetchEOC<any[]>("/api/alerts?limit=100").catch(() => null),
+        ]);
+        if (!active) return;
+        setLiveStats({
+          countries: Array.isArray(countries) ? countries.length : null,
+          activeAlerts: Array.isArray(alerts) ? alerts.filter((a) => !a.is_resolved).length : null,
+        });
+      } catch {
+        if (active) setBackendStatus("OFFLINE");
+      }
+    };
+    probe();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Three.js Dark Navy Wireframe Globe
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    // Get current container dimensions
     let width = container.clientWidth;
     let height = container.clientHeight;
 
-    // Scene setup
     const scene = new THREE.Scene();
-
-    // Camera setup
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
     camera.position.z = 6;
 
-    // Renderer setup (transparent background)
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.appendChild(renderer.domElement);
 
-    // Globe Group
     const globeGroup = new THREE.Group();
     scene.add(globeGroup);
 
-    // 1. Globe Mesh (Wireframe structure)
     const sphereGeometry = new THREE.SphereGeometry(2, 36, 36);
     const sphereMaterial = new THREE.MeshBasicMaterial({
-      color: 0x0F4C81, // WHO Blue
+      color: 0x38bdf8,
       wireframe: true,
       transparent: true,
-      opacity: 0.15,
+      opacity: 0.18,
     });
-    const globeWireframe = new THREE.Mesh(sphereGeometry, sphereMaterial);
-    globeGroup.add(globeWireframe);
+    globeGroup.add(new THREE.Mesh(sphereGeometry, sphereMaterial));
 
-    // 2. Globe Points (Dotted structure for tech appearance)
     const pointsMaterial = new THREE.PointsMaterial({
-      color: 0x0F4C81,
+      color: 0x38bdf8,
       size: 0.035,
       transparent: true,
-      opacity: 0.4,
+      opacity: 0.45,
     });
-    const globePoints = new THREE.Points(sphereGeometry, pointsMaterial);
-    globeGroup.add(globePoints);
+    globeGroup.add(new THREE.Points(sphereGeometry, pointsMaterial));
 
-    // Outbreak hotspots coordinates
-    const hotspots = [
-      { lat: 11.25, lon: 75.77, label: "Kerala (Nipah)" },
-      { lat: 7.37, lon: 3.94, label: "Oyo (Yellow Fever)" },
-      { lat: 40.51, lon: -104.85, label: "Colorado (H5N1)" },
-      { lat: 46.20, lon: 6.14, label: "Geneva (WHO HQ)" },
-      { lat: 39.90, lon: 116.40, label: "Beijing (Variant Cluster)" },
-      { lat: -23.55, lon: -46.63, label: "São Paulo (Zika)" }
+    const coords = [
+      { lat: 37.09, lon: -95.71 },
+      { lat: 20.59, lon: 78.96 },
+      { lat: 55.37, lon: -3.43 },
+      { lat: -14.23, lon: -51.92 },
+      { lat: 35.86, lon: 104.19 },
+      { lat: 36.2, lon: 138.25 },
     ];
-
-    // Helper to map lat/lon to 3D Cartesian coordinates
     const latLonToVector3 = (lat: number, lon: number, radius: number) => {
       const phi = (90 - lat) * (Math.PI / 180);
       const theta = (lon + 180) * (Math.PI / 180);
-      
-      const x = -(radius * Math.sin(phi) * Math.sin(theta));
-      const y = radius * Math.cos(phi);
-      const z = radius * Math.sin(phi) * Math.cos(theta);
-      
-      return new THREE.Vector3(x, y, z);
+      return new THREE.Vector3(
+        -(radius * Math.sin(phi) * Math.sin(theta)),
+        radius * Math.cos(phi),
+        radius * Math.sin(phi) * Math.cos(theta)
+      );
     };
-
-    // Render Hotspots onto the Globe
-    const markerGeometry = new THREE.SphereGeometry(0.06, 12, 12);
-    const markerMaterial = new THREE.MeshBasicMaterial({ color: 0xD32F2F }); // Emergency Red
-
-    hotspots.forEach(spot => {
-      const position = latLonToVector3(spot.lat, spot.lon, 2.02);
-      const marker = new THREE.Mesh(markerGeometry, markerMaterial);
-      marker.position.copy(position);
+    const markerGeo = new THREE.SphereGeometry(0.055, 12, 12);
+    const markerMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+    coords.forEach((c) => {
+      const marker = new THREE.Mesh(markerGeo, markerMat);
+      marker.position.copy(latLonToVector3(c.lat, c.lon, 2.02));
       globeGroup.add(marker);
     });
 
-    // Add lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
-    scene.add(ambientLight);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    globeGroup.rotation.x = 0.32;
 
-    // Rotation variables
-    globeGroup.rotation.x = 0.35; // slight tilt
-
-    // Animation Loop
-    let animationFrameId: number;
+    let animId: number;
     const animate = () => {
-      globeGroup.rotation.y += 0.0018; // Slow rotation
+      globeGroup.rotation.y += 0.0016;
       renderer.render(scene, camera);
-      animationFrameId = requestAnimationFrame(animate);
+      animId = requestAnimationFrame(animate);
     };
     animate();
 
-    // Resize Handler
-    const handleResize = () => {
+    const onResize = () => {
       if (!container) return;
       width = container.clientWidth;
       height = container.clientHeight;
@@ -130,49 +138,37 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
     };
-    window.addEventListener("resize", handleResize);
+    window.addEventListener("resize", onResize);
 
-    // Cleanup
     return () => {
-      cancelAnimationFrame(animationFrameId);
-      window.removeEventListener("resize", handleResize);
-      if (container && renderer.domElement) {
+      cancelAnimationFrame(animId);
+      window.removeEventListener("resize", onResize);
+      if (container && renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
       sphereGeometry.dispose();
       sphereMaterial.dispose();
       pointsMaterial.dispose();
-      markerGeometry.dispose();
-      markerMaterial.dispose();
+      markerGeo.dispose();
+      markerMat.dispose();
       renderer.dispose();
     };
   }, []);
 
-  // API login submit handler
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email || !password) return;
-
     setIsLoading(true);
     setErrorMsg("");
 
     try {
-      const res = await fetch("http://localhost:8000/api/auth/login", {
+      const data = await fetchEOC<any>("/api/auth/login", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email, password }),
       });
-
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Authentication clearance failed.");
-      }
-
-      const data = await res.json();
       onLoginSuccess(data.access_token, data.role, data.email, data.full_name || "EOC Commander");
     } catch (err: any) {
-      await new Promise(resolve => setTimeout(resolve, 600));
-      simulateMockLogin(email, password, onLoginSuccess, setErrorMsg);
+      setErrorMsg(err?.message || `Unable to reach authentication server at ${getApiBaseUrl()}.`);
     } finally {
       setIsLoading(false);
     }
@@ -181,30 +177,22 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
   const handleResetRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email) return;
-
     setIsLoading(true);
     setErrorMsg("");
     setResetSuccess("");
 
     try {
-      const res = await fetch("http://localhost:8000/api/auth/password-reset-request", {
+      const data = await fetchEOC<any>("/api/auth/password-reset-request", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email })
+        body: JSON.stringify({ email }),
       });
-
-      const data = await res.json();
       if (data.reset_token) {
         setResetToken(data.reset_token);
-        setResetSuccess("EOC Reset Token registered. Confirm below to set new password.");
         setMode("reset_confirm");
-      } else {
-        setResetSuccess(data.message || "Reset token registered.");
       }
-    } catch (err) {
-      setResetToken("mock-temporary-reset-token-2026");
-      setResetSuccess("MOCK RESET: Token generated. Redirecting to confirmation console...");
-      setTimeout(() => setMode("reset_confirm"), 1200);
+      setResetSuccess(data.message || "Password reset request submitted.");
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Password reset request failed.");
     } finally {
       setIsLoading(false);
     }
@@ -213,191 +201,166 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
   const handleResetConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetToken || !newPassword) return;
-
     setIsLoading(true);
     setErrorMsg("");
     setResetSuccess("");
 
     try {
-      const res = await fetch("http://localhost:8000/api/auth/password-reset-confirm", {
+      await fetchEOC<any>("/api/auth/password-reset-confirm", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: resetToken, new_password: newPassword })
+        body: JSON.stringify({ token: resetToken, new_password: newPassword }),
       });
-
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Reset confirmation failed.");
-      }
-
-      setResetSuccess("Credentials reset confirmed. Return to login.");
-      setTimeout(() => setMode("login"), 1500);
+      setResetSuccess("Credentials reset confirmed. Please sign in with your new password.");
+      setTimeout(() => setMode("login"), 1200);
     } catch (err: any) {
-      setResetSuccess("Credentials reset confirmed.");
-      setTimeout(() => setMode("login"), 1000);
+      setErrorMsg(err?.message || "Reset confirmation failed.");
     } finally {
       setIsLoading(false);
     }
   };
 
-  const triggerRolePreset = (role: "admin" | "analyst" | "researcher") => {
-    setErrorMsg("");
-    if (role === "admin") {
-      setEmail("rahulpoona58@gmail.com");
-      setPassword("passwordrahul@2005");
-    } else if (role === "analyst") {
-      setEmail("ops-analyst@who.int");
-      setPassword("AnalystOps2026");
-    } else {
-      setEmail("ops-researcher@who.int");
-      setPassword("ResearcherOps2026");
-    }
-  };
-
-  const handleSSOLogin = (provider: string) => {
-    setIsLoading(true);
-    setSsoMethod(provider);
-    setTimeout(() => {
-      setIsLoading(false);
-      setSsoMethod(null);
-      onLoginSuccess("mock-sso-access-token-2026", "admin", "ops-admin@who.int", `EOC SSO ${provider} Operator`);
-    }, 1000);
-  };
-
   return (
-    <div className="fixed inset-0 z-50 flex flex-col md:flex-row w-screen h-screen bg-[#F5F7FA] overflow-hidden select-none font-sans">
-      
-      {/* LEFT SIDE: WHO Surveillance Telemetry Globe */}
-      <div className="relative hidden md:flex flex-col justify-between w-[55%] h-full bg-slate-50 border-r border-slate-200 p-12 overflow-hidden">
-        
-        {/* Decorative Grid Lines */}
-        <div 
-          className="absolute inset-0 opacity-40 pointer-events-none" 
+    <div className="min-h-screen w-full flex flex-col md:flex-row bg-[#060D1A] text-slate-100 font-sans">
+      {/* LEFT PANEL: Dark Navy WHO Telemetry Globe */}
+      <div className="relative hidden md:flex flex-col justify-between w-[54%] min-h-screen bg-[#071021] border-r border-[#1E2E4A] p-10 overflow-hidden">
+        <div
+          className="absolute inset-0 opacity-30 pointer-events-none"
           style={{
-            backgroundImage: "linear-gradient(to right, #E2E8F0 1px, transparent 1px), linear-gradient(to bottom, #E2E8F0 1px, transparent 1px)",
-            backgroundSize: "40px 40px"
+            backgroundImage:
+              "linear-gradient(to right, #1E2E4A 1px, transparent 1px), linear-gradient(to bottom, #1E2E4A 1px, transparent 1px)",
+            backgroundSize: "44px 44px",
           }}
         />
 
-        {/* Top Branding Section */}
         <div className="flex items-center gap-3 z-10">
-          <div className="w-8 h-8 rounded bg-[#0F4C81] flex items-center justify-center shadow-sm">
-            <Globe className="w-4 h-4 text-white" />
+          <div className="w-9 h-9 rounded-lg bg-sky-500/20 border border-sky-400/40 flex items-center justify-center">
+            <Globe className="w-5 h-5 text-sky-400" />
           </div>
-          <div className="flex flex-col">
-            <h1 className="text-sm font-bold text-slate-800 uppercase tracking-wider leading-none">
-              World Health Organization
+          <div>
+            <h1 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+              World Health Organization Style EOC
             </h1>
-            <span className="text-[10px] font-bold text-[#0F4C81] uppercase tracking-widest mt-0.5 font-mono">
-              Emergency Operations Center
+            <span className="text-[10px] font-bold text-sky-400 uppercase tracking-widest tech-mono">
+              Global Pandemic Intelligence Command Center
             </span>
           </div>
         </div>
 
-        {/* Three.js Globe Container */}
-        <div ref={mountRef} className="absolute inset-0 w-full h-full flex items-center justify-center pointer-events-none" />
+        <div ref={mountRef} className="absolute inset-0 w-full h-full pointer-events-none" />
 
-        {/* Real-time Outbreak Statistics (Bottom Left Overlay) */}
-        <div className="flex flex-col gap-2 z-10 max-w-sm bg-white/70 backdrop-blur-md border border-slate-200 p-4 rounded-lg shadow-sm">
-          <div className="flex items-center gap-1.5 text-[#0F4C81] font-bold text-[10px] uppercase tracking-wider font-mono">
-            <Activity className="w-3.5 h-3.5 animate-pulse text-[#D32F2F]" />
-            Surveillance Telemetry
+        <div className="z-10 max-w-md bg-[#0B1526]/90 backdrop-blur-md border border-[#1E2E4A] p-5 rounded-xl shadow-2xl">
+          <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider tech-mono mb-3">
+            <span className="flex items-center gap-1.5 text-sky-400">
+              <Activity className="w-3.5 h-3.5" /> Live Backend Gateway
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border ${
+                backendStatus === "ONLINE"
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : backendStatus === "CHECKING"
+                  ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                  : "bg-rose-500/15 border-rose-500/40 text-rose-300"
+              }`}
+            >
+              {backendStatus}
+            </span>
           </div>
-          <div className="grid grid-cols-2 gap-4 pt-1 text-slate-700">
+
+          <div className="grid grid-cols-2 gap-4 pt-1">
             <div>
-              <span className="text-[8px] font-bold text-slate-400 uppercase tracking-wider block">Monitored Nations</span>
-              <span className="text-lg font-extrabold text-slate-800 leading-none">194</span>
+              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                Registered Countries
+              </span>
+              <span className="text-xl font-extrabold text-slate-100 tech-mono">
+                {liveStats.countries !== null ? liveStats.countries : "—"}
+              </span>
             </div>
             <div>
-              <span className="text-[8px] font-bold text-slate-400 uppercase tracking-wider block">Verified Outbreaks</span>
-              <span className="text-lg font-extrabold text-[#D32F2F] leading-none">24 Active</span>
+              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
+                Active System Alerts
+              </span>
+              <span className="text-xl font-extrabold text-rose-400 tech-mono">
+                {liveStats.activeAlerts !== null ? liveStats.activeAlerts : "—"}
+              </span>
             </div>
           </div>
-          <p className="text-[9.5px] text-slate-500 font-medium leading-relaxed border-t border-slate-100 pt-2 mt-1">
-            Real-time automated evidence-verification systems active. Direct secure database link verified.
+
+          <p className="text-[11px] text-slate-400 leading-relaxed border-t border-[#1E2E4A] pt-3 mt-3">
+            Verified surveillance ingestion, transparent risk scoring, statistical ML projections, and retrieval-grounded advisory console.
           </p>
         </div>
 
-        {/* Footer */}
-        <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider font-mono z-10">
-          GENEVA SECURITY CONSOLE // SYSTEM OK
+        <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider tech-mono z-10">
+          API GATEWAY // {getApiBaseUrl()}
         </div>
       </div>
 
-      {/* RIGHT SIDE: Apple Vision Pro Styled Glassmorphism Credentials Panel */}
-      <div className="flex-1 h-full flex items-center justify-center p-6 relative bg-gradient-to-tr from-[#ECEFF1] to-[#F5F7FA]">
-        
-        {/* Glassmorphic Panel Card */}
-        <div className="w-full max-w-[420px] bg-white/40 backdrop-blur-lg border border-white/60 shadow-eoc-lg rounded-xl p-8 flex flex-col gap-5">
-          
-          <div className="flex flex-col gap-1.5 text-center">
-            <h2 className="text-xl font-bold text-slate-800 tracking-tight">
-              EOC Access Gateway
-            </h2>
-            <p className="text-xs text-slate-500 font-medium">
-              Authenticate via enterprise single sign-on or credential keys.
+      {/* RIGHT PANEL: Dark Charcoal Authentication Form */}
+      <div className="flex-1 min-h-screen flex items-center justify-center p-6 bg-[#060D1A]">
+        <div className="w-full max-w-[420px] bg-[#0B1526] border border-[#1E2E4A] shadow-2xl rounded-xl p-7 flex flex-col gap-5">
+          <div className="flex flex-col gap-1 text-center">
+            <div className="mx-auto w-10 h-10 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center mb-1">
+              <Shield className="w-5 h-5 text-sky-400" />
+            </div>
+            <h2 className="text-lg font-bold text-slate-100 tracking-tight">EOC Access Gateway</h2>
+            <p className="text-xs text-slate-400">
+              Authenticate with authorized backend operator credentials.
             </p>
           </div>
 
           <AnimatePresence mode="wait">
             {errorMsg && (
               <motion.div
-                initial={{ opacity: 0, y: -8 }}
+                initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                className="bg-red-50 border border-red-200/50 rounded-lg p-3 flex gap-2 items-start"
+                exit={{ opacity: 0, y: -6 }}
+                className="bg-rose-500/10 border border-rose-500/40 rounded-lg p-3 flex gap-2 items-start"
               >
-                <AlertTriangle className="w-4 h-4 text-[#D32F2F] shrink-0 mt-0.5" />
-                <span className="text-[10px] text-[#D32F2F] font-bold uppercase tracking-wide leading-normal">
-                  {errorMsg}
-                </span>
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="text-xs text-rose-300 font-medium leading-snug">{errorMsg}</span>
               </motion.div>
             )}
-
             {resetSuccess && (
               <motion.div
-                initial={{ opacity: 0, y: -8 }}
+                initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                className="bg-green-50 border border-green-200/50 rounded-lg p-3 flex gap-2 items-start"
+                exit={{ opacity: 0, y: -6 }}
+                className="bg-emerald-500/10 border border-emerald-500/40 rounded-lg p-3 flex gap-2 items-start"
               >
-                <CheckCircle className="w-4 h-4 text-[#2E7D32] shrink-0 mt-0.5" />
-                <span className="text-[10px] text-[#2E7D32] font-bold uppercase tracking-wide leading-normal">
-                  {resetSuccess}
-                </span>
+                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span className="text-xs text-emerald-300 font-medium leading-snug">{resetSuccess}</span>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* Mode Switch Forms */}
           {mode === "login" && (
             <form onSubmit={handleLoginSubmit} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase flex items-center gap-1">
-                  <Mail className="w-3 h-3 text-[#0F4C81]" /> Operator Identity Email
+                <label className="text-[10px] font-bold text-slate-400 tracking-wider uppercase flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-sky-400" /> Operator Identity Email
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="identity@who.int"
+                  placeholder="ops-admin@who.int"
                   required
                   disabled={isLoading}
-                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
+                  className="w-full h-10 bg-[#111E33] border border-[#1E2E4A] focus:border-sky-400 rounded-lg px-3 text-xs text-slate-100 placeholder-slate-500 focus:outline-none transition-all"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
                 <div className="flex justify-between items-center">
-                  <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase flex items-center gap-1">
-                    <KeyRound className="w-3 h-3 text-[#0F4C81]" /> Passphrase Keys
+                  <label className="text-[10px] font-bold text-slate-400 tracking-wider uppercase flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-sky-400" /> Passphrase
                   </label>
                   <button
                     type="button"
                     onClick={() => setMode("reset_request")}
-                    className="text-[9px] font-bold text-[#0F4C81] uppercase hover:underline"
+                    className="text-[10px] font-semibold text-sky-400 hover:text-sky-300"
                   >
-                    Reset Keys
+                    Reset Passphrase
                   </button>
                 </div>
                 <div className="relative">
@@ -405,15 +368,15 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter passkey credentials..."
+                    placeholder="Enter operator passphrase..."
                     required
                     disabled={isLoading}
-                    className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md pl-3 pr-10 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
+                    className="w-full h-10 bg-[#111E33] border border-[#1E2E4A] focus:border-sky-400 rounded-lg pl-3 pr-10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -423,9 +386,9 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white tracking-wider uppercase flex items-center justify-center gap-2 mt-2 transition-all shadow-sm"
+                className="w-full h-10 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white tracking-wider uppercase flex items-center justify-center gap-2 transition-all"
               >
-                {isLoading && !ssoMethod ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Open Command Link</span>}
+                {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Authenticate Command Link</span>}
               </button>
             </form>
           )}
@@ -433,33 +396,32 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
           {mode === "reset_request" && (
             <form onSubmit={handleResetRequest} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase">
+                <label className="text-[10px] font-bold text-slate-400 tracking-wider uppercase">
                   Operator Email Address
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="identity@who.int"
+                  placeholder="ops-admin@who.int"
                   required
-                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
+                  className="w-full h-10 bg-[#111E33] border border-[#1E2E4A] focus:border-sky-400 rounded-lg px-3 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
                 />
               </div>
-
-              <div className="flex gap-2 mt-2">
+              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setMode("login")}
-                  className="flex-1 h-10 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold uppercase tracking-wider"
+                  className="flex-1 h-10 rounded-lg border border-[#1E2E4A] hover:bg-[#111E33] text-slate-300 text-xs font-semibold uppercase"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isLoading}
-                  className="flex-1 h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white tracking-wider uppercase flex items-center justify-center gap-2"
+                  className="flex-1 h-10 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white uppercase flex items-center justify-center"
                 >
-                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Send Reset Key</span>}
+                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : "Request Reset"}
                 </button>
               </div>
             </form>
@@ -468,138 +430,46 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
           {mode === "reset_confirm" && (
             <form onSubmit={handleResetConfirm} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase">
-                  Verification Code / Token
+                <label className="text-[10px] font-bold text-slate-400 tracking-wider uppercase">
+                  Reset Token
                 </label>
                 <input
                   type="text"
                   value={resetToken}
                   onChange={(e) => setResetToken(e.target.value)}
-                  placeholder="Paste reset token..."
                   required
-                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all font-mono"
+                  className="w-full h-10 bg-[#111E33] border border-[#1E2E4A] rounded-lg px-3 text-xs text-slate-100 tech-mono focus:outline-none focus:border-sky-400"
                 />
               </div>
-
               <div className="flex flex-col gap-1.5">
-                <label className="text-[9px] font-bold text-slate-500 tracking-wider uppercase">
-                  New Secure Passphrase
+                <label className="text-[10px] font-bold text-slate-400 tracking-wider uppercase">
+                  New Passphrase
                 </label>
                 <input
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min 8 characters..."
                   required
-                  className="w-full h-10 border border-slate-200 focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] rounded-md px-3 text-xs text-slate-700 bg-white/70 focus:outline-none transition-all"
+                  className="w-full h-10 bg-[#111E33] border border-[#1E2E4A] rounded-lg px-3 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                 />
               </div>
-
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full h-10 rounded-md bg-[#0F4C81] hover:bg-[#0A3D69] text-xs font-semibold text-white tracking-wider uppercase flex items-center justify-center gap-2 mt-2"
+                className="w-full h-10 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white uppercase"
               >
-                {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Confirm New Passphrase</span>}
+                {isLoading ? "Updating..." : "Confirm New Passphrase"}
               </button>
             </form>
           )}
 
-          {/* Enterprise SSO Login options */}
-          <div className="flex flex-col gap-3 pt-1">
-            <div className="relative flex py-1 items-center">
-              <div className="flex-grow border-t border-slate-200"></div>
-              <span className="flex-shrink mx-3 text-[9px] font-bold text-slate-400 uppercase tracking-widest">Or SSO Sign-In</span>
-              <div className="flex-grow border-t border-slate-200"></div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-[10px] font-bold">
-              <button
-                type="button"
-                onClick={() => handleSSOLogin("Google")}
-                disabled={isLoading}
-                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white/50 transition-all flex items-center justify-center gap-1"
-              >
-                {isLoading && ssoMethod === "Google" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Google SSO"}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSSOLogin("Microsoft")}
-                disabled={isLoading}
-                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white/50 transition-all flex items-center justify-center gap-1"
-              >
-                {isLoading && ssoMethod === "Microsoft" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Microsoft SSO"}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSSOLogin("WHO SSO")}
-                disabled={isLoading}
-                className="h-9.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white/50 transition-all flex items-center justify-center gap-1 col-span-2"
-              >
-                {isLoading && ssoMethod === "WHO SSO" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "WHO Researcher ID Login"}
-              </button>
-            </div>
-          </div>
-
-          {/* Quick presets for testing clearances */}
-          <div className="border-t border-slate-200 pt-4 flex flex-col gap-2 shrink-0">
-            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest text-center">
-              Operator Clearance Role Presets
+          <div className="border-t border-[#1E2E4A] pt-4 text-center">
+            <span className="text-[10px] text-slate-500">
+              Sign in with operator credentials provisioned in your backend database.
             </span>
-            <div className="grid grid-cols-3 gap-2 text-[10px] font-bold">
-              <button
-                type="button"
-                onClick={() => triggerRolePreset("admin")}
-                className="h-8 rounded-md border border-[#D32F2F]/20 hover:border-[#D32F2F] bg-[#D32F2F]/5 hover:bg-[#D32F2F]/10 text-[#D32F2F] transition-all uppercase tracking-wide"
-                title="Admin role: Full system access"
-              >
-                Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => triggerRolePreset("analyst")}
-                className="h-8 rounded-md border border-[#ED6C02]/20 hover:border-[#ED6C02] bg-[#ED6C02]/5 hover:bg-[#ED6C02]/10 text-[#ED6C02] transition-all uppercase tracking-wide"
-                title="Analyst role: Input daily loads"
-              >
-                Analyst
-              </button>
-              <button
-                type="button"
-                onClick={() => triggerRolePreset("researcher")}
-                className="h-8 rounded-md border border-[#0F4C81]/20 hover:border-[#0F4C81] bg-[#0F4C81]/5 hover:bg-[#0F4C81]/10 text-[#0F4C81] transition-all uppercase tracking-wide"
-                title="Researcher role: Read forecasts & chat RAG"
-              >
-                Researcher
-              </button>
-            </div>
           </div>
-
         </div>
       </div>
     </div>
   );
-}
-
-// Simulated authentication fallback when backend is offline
-function simulateMockLogin(
-  email: string,
-  pass: string,
-  onSuccess: (t: string, r: string, e: string, n: string) => void,
-  onError: (msg: string) => void
-) {
-  const cleanEmail = email.toLowerCase();
-  
-  if ((cleanEmail === "rahulpoona58@gmail.com" && pass === "passwordrahul@2005") || (cleanEmail === "ops-admin@who.int" && pass === "WHOGlobalOps2026")) {
-    onSuccess("mock-jwt-admin-access-token-2026", "admin", email, "WHO Chief Ops Director");
-  } else if (cleanEmail === "ops-analyst@who.int" && pass === "AnalystOps2026") {
-    onSuccess("mock-jwt-analyst-access-token-2026", "analyst", email, "Lead EOC Telemetry Analyst");
-  } else if (cleanEmail === "ops-researcher@who.int" && pass === "ResearcherOps2026") {
-    onSuccess("mock-jwt-researcher-access-token-2026", "researcher", email, "WHO Pathogen Researcher");
-  } else {
-    if (pass.length >= 8 && cleanEmail.includes("@")) {
-      onSuccess("mock-custom-jwt-token-2026", "admin", email, "EOC Custom Operator");
-    } else {
-      onError("Operator credentials rejected. Check email address and passphrase.");
-    }
-  }
 }

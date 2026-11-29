@@ -1,16 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session, joinedload
+from pydantic import BaseModel, ConfigDict, Field
 from typing import List, Optional, Dict, Any
 import uuid
 from datetime import date, datetime, timezone
 import json
 
+from backend.auth.deps import get_current_user
 from backend.database.session import get_db
 from backend.database.models import (
     DiseaseEvent, IntelligenceSource, Claim, EvidenceLink,
     SimulationRun, Investigation, NewsReport, VerificationResult,
-    Mutation, HealthcareCapacity, VaccinationMetric
+    Mutation, HealthcareCapacity, VaccinationMetric, User
 )
 from backend.services.simulation_engine import SimulationEngineService
 from backend.services.risk_fusion import RiskFusionService
@@ -21,6 +22,8 @@ router = APIRouter(prefix="/api", tags=["EOC Intelligence Integration"])
 # --- PYDANTIC SCHEMAS ---
 
 class DiseaseEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     disease: str
     pathogen: str
@@ -36,10 +39,10 @@ class DiseaseEventResponse(BaseModel):
     mutation_activity: str
     evidence_confidence: float
 
-    class Config:
-        from_attributes = True
 
 class IntelligenceSourceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     name: str
     source_type: str
@@ -47,26 +50,28 @@ class IntelligenceSourceResponse(BaseModel):
     reliability_score: float
     is_active: bool
 
-    class Config:
-        from_attributes = True
 
 class SimulationRequest(BaseModel):
-    population: int = Field(1000000, description="Base population")
-    infection_rate: float = Field(0.2, description="Transmission rate")
-    recovery_rate: float = Field(0.1, description="Recovery rate")
-    vaccination_coverage: float = Field(70.0, description="Percent vaccinated")
-    intervention_level: float = Field(0.5, description="Intervention mitigation factor")
-    healthcare_capacity: float = Field(5000.0, description="Hospital beds count")
-    duration_days: int = Field(90, description="Duration in days")
+    population: int = Field(1000000, gt=0, description="Base population")
+    infection_rate: float = Field(0.2, ge=0.0, le=5.0, description="Transmission rate")
+    recovery_rate: float = Field(0.1, gt=0.0, le=1.0, description="Recovery rate")
+    vaccination_coverage: float = Field(70.0, ge=0.0, le=100.0, description="Percent vaccinated")
+    intervention_level: float = Field(0.5, ge=0.0, le=1.0, description="Intervention mitigation factor")
+    healthcare_capacity: float = Field(5000.0, gt=0.0, description="Hospital beds count")
+    duration_days: int = Field(90, ge=1, le=365, description="Duration in days")
+
 
 class EventSimulationRequest(BaseModel):
-    duration_days: int = Field(90, description="Simulation duration in days")
-    transmission_rate: float = Field(0.2, description="Transmission multiplier")
-    vaccination_coverage: float = Field(70.0, description="Vaccine coverage percent")
-    intervention_level: float = Field(0.5, description="Mitigation coefficient")
-    healthcare_capacity: float = Field(5000.0, description="ICU beds capacity")
+    duration_days: int = Field(90, ge=1, le=365, description="Simulation duration in days")
+    transmission_rate: float = Field(0.2, ge=0.0, le=5.0, description="Transmission multiplier")
+    vaccination_coverage: float = Field(70.0, ge=0.0, le=100.0, description="Vaccine coverage percent")
+    intervention_level: float = Field(0.5, ge=0.0, le=1.0, description="Mitigation coefficient")
+    healthcare_capacity: float = Field(5000.0, gt=0.0, description="ICU beds capacity")
+
 
 class SimulationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     event_id: Optional[uuid.UUID]
     duration_days: int
@@ -82,19 +87,20 @@ class SimulationResponse(BaseModel):
     scenario_assumptions: str
     simulated_at: datetime
 
-    class Config:
-        from_attributes = True
 
 class InvestigationRequest(BaseModel):
-    title: str
+    title: str = Field(..., min_length=1, max_length=200)
     disease: Optional[str] = None
-    country_code: Optional[str] = None
+    country_code: Optional[str] = Field(None, min_length=3, max_length=3)
     outbreak_id: Optional[uuid.UUID] = None
     variant: Optional[str] = None
     claim_id: Optional[uuid.UUID] = None
     notes: Optional[str] = None
 
+
 class InvestigationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     title: str
     disease: Optional[str]
@@ -104,9 +110,6 @@ class InvestigationResponse(BaseModel):
     claim_id: Optional[uuid.UUID]
     notes: Optional[str]
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 class TimelineEvent(BaseModel):
     event_type: str  # NEWS, OFFICIAL, EVIDENCE, VERIFICATION, MUTATION, HEALTHCARE, VACCINATION, SIMULATION
@@ -118,26 +121,35 @@ class TimelineEvent(BaseModel):
 # --- ENDPOINTS ---
 
 @router.get("/intelligence/events", response_model=List[DiseaseEventResponse])
-def get_disease_events(db: Session = Depends(get_db)):
-    """Retrieves all registered active disease events."""
-    events = db.query(DiseaseEvent).all()
-    return events
+def get_disease_events(
+    skip: int = Query(0, ge=0, description="Pagination offset"),
+    limit: int = Query(100, ge=1, le=500, description="Maximum disease events to return"),
+    db: Session = Depends(get_db),
+):
+    """Retrieves registered active disease events with pagination."""
+    return db.query(DiseaseEvent).order_by(DiseaseEvent.created_at.desc()).offset(skip).limit(limit).all()
 
 @router.get("/intelligence/sources", response_model=List[IntelligenceSourceResponse])
-def get_intelligence_sources(db: Session = Depends(get_db)):
-    """Retrieves all monitored intelligence source registries."""
-    sources = db.query(IntelligenceSource).all()
-    return sources
+def get_intelligence_sources(
+    skip: int = Query(0, ge=0, description="Pagination offset"),
+    limit: int = Query(100, ge=1, le=500, description="Maximum sources to return"),
+    db: Session = Depends(get_db),
+):
+    """Retrieves monitored intelligence source registries with pagination."""
+    return db.query(IntelligenceSource).order_by(IntelligenceSource.reliability_score.desc()).offset(skip).limit(limit).all()
 
 @router.get("/evidence/{disease}", response_model=Dict[str, Any])
 def get_evidence_graph_by_disease(disease: str, db: Session = Depends(get_db)):
     """
     Returns the evidence graph for a disease, connecting claims, sources, evidence, and results.
     """
-    # 1. Look up claims matching disease
-    claims = db.query(Claim).join(Claim.disease_event).filter(
-        DiseaseEvent.disease.ilike(f"%{disease}%")
-    ).all()
+    claims = (
+        db.query(Claim)
+        .options(joinedload(Claim.evidence_links).joinedload(EvidenceLink.source))
+        .join(Claim.disease_event)
+        .filter(DiseaseEvent.disease.ilike(f"%{disease}%"))
+        .all()
+    )
 
     nodes = []
     edges = []
@@ -172,9 +184,8 @@ def get_evidence_graph_by_disease(disease: str, db: Session = Depends(get_db)):
             "weight": c.confidence_score / 100.0
         })
 
-        # Find evidence links
-        links = db.query(EvidenceLink).filter(EvidenceLink.claim_id == c.id).all()
-        for link in links:
+        # Evidence links preloaded via joinedload
+        for link in c.evidence_links:
             source_node_id = f"source:{link.source_id}"
             # Check if source node exists in list
             if not any(n["id"] == source_node_id for n in nodes):
@@ -207,7 +218,11 @@ def get_evidence_graph_by_disease(disease: str, db: Session = Depends(get_db)):
     }
 
 @router.post("/simulation/run", response_model=SimulationResponse)
-def run_simulation(req: SimulationRequest, db: Session = Depends(get_db)):
+def run_simulation(
+    req: SimulationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Triggers a digital twin SEIR scenario simulation."""
     sim_data = SimulationEngineService.run_scenario(
         population=req.population,
@@ -280,7 +295,12 @@ def get_simulation_run(id: uuid.UUID, db: Session = Depends(get_db)):
     )
 
 @router.post("/intelligence/simulate/{event_id}", response_model=SimulationResponse)
-def simulate_disease_event(event_id: uuid.UUID, req: EventSimulationRequest, db: Session = Depends(get_db)):
+def simulate_disease_event(
+    event_id: uuid.UUID,
+    req: EventSimulationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Converts a verified disease event into a digital twin simulation scenario."""
     event = db.query(DiseaseEvent).filter(DiseaseEvent.id == event_id).first()
     if not event:
@@ -340,7 +360,11 @@ def simulate_disease_event(event_id: uuid.UUID, req: EventSimulationRequest, db:
     )
 
 @router.post("/investigations", response_model=InvestigationResponse)
-def create_investigation(req: InvestigationRequest, db: Session = Depends(get_db)):
+def create_investigation(
+    req: InvestigationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Creates a new analyst investigation ticket."""
     investigation = Investigation(
         id=uuid.uuid4(),
@@ -372,8 +396,14 @@ def get_investigation_details(id: uuid.UUID, db: Session = Depends(get_db)):
     risks = []
     simulations = []
 
+    c = None
     if inv.claim_id:
-        c = db.query(Claim).filter(Claim.id == inv.claim_id).first()
+        c = (
+            db.query(Claim)
+            .options(joinedload(Claim.evidence_links).joinedload(EvidenceLink.source))
+            .filter(Claim.id == inv.claim_id)
+            .first()
+        )
         if c:
             claims.append({
                 "id": str(c.id),
@@ -381,9 +411,12 @@ def get_investigation_details(id: uuid.UUID, db: Session = Depends(get_db)):
                 "status": c.status,
                 "confidence_score": c.confidence_score
             })
-            # Find evidence links
-            links = db.query(EvidenceLink).filter(EvidenceLink.claim_id == c.id).all()
-            for l in links:
+            verifications.append({
+                "claim_id": str(c.id),
+                "status": c.status,
+                "confidence_score": c.confidence_score
+            })
+            for l in c.evidence_links:
                 evidence.append({
                     "id": str(l.id),
                     "source_name": l.source.name,
@@ -392,25 +425,32 @@ def get_investigation_details(id: uuid.UUID, db: Session = Depends(get_db)):
                     "relationship": l.relationship_type
                 })
 
-    # Retrieve risk assessments matching the target country
+    # Retrieve risk assessments matching the target country using persisted vaccination & mutation data
     if inv.country_code:
-        from backend.database.models import Country
+        from backend.database.models import Country, RiskAssessment
         country = db.query(Country).filter(Country.code == inv.country_code.upper()).first()
         if country:
-            # Get latest risk assessments
-            from backend.database.models import RiskAssessment
-            ra = db.query(RiskAssessment).filter(RiskAssessment.country_id == country.id).order_by(
-                RiskAssessment.date.desc()
-            ).first()
+            ra = (
+                db.query(RiskAssessment)
+                .filter(RiskAssessment.country_id == country.id)
+                .order_by(RiskAssessment.date.desc())
+                .first()
+            )
+            vax = (
+                db.query(VaccinationMetric)
+                .filter(VaccinationMetric.country_id == country.id)
+                .order_by(VaccinationMetric.date.desc())
+                .first()
+            )
+            mut_count = db.query(Mutation).filter(Mutation.country_id == country.id).count()
             if ra:
-                # Calculate fused risk signals
                 fused = RiskFusionService.calculate_fused_risk({
                     "cases_growth_rate": ra.transmission_index,
-                    "healthcare_pressure": "CRITICAL" if ra.healthcare_strain_score > 80 else "MODERATE",
-                    "vaccination_coverage": 75.0, # fallback vax coverage
-                    "mutation_activity": "HIGH",
-                    "geographic_spread": "REGIONAL",
-                    "evidence_confidence": c.confidence_score if inv.claim_id and c else 80.0
+                    "healthcare_pressure": "CRITICAL" if ra.healthcare_strain_score > 80 else ("MODERATE" if ra.healthcare_strain_score > 40 else "LOW"),
+                    "vaccination_coverage": float(vax.population_vaccinated_pct) if vax else 0.0,
+                    "mutation_activity": "HIGH" if mut_count > 0 else "STABLE",
+                    "geographic_spread": "LOCALIZED",
+                    "evidence_confidence": c.confidence_score if c else 80.0
                 })
                 risks.append(fused)
 
@@ -440,15 +480,25 @@ def get_investigation_details(id: uuid.UUID, db: Session = Depends(get_db)):
     }
 
 @router.get("/intelligence/timeline/{disease}", response_model=List[TimelineEvent])
-def get_disease_intelligence_timeline(disease: str, db: Session = Depends(get_db)):
+def get_disease_intelligence_timeline(
+    disease: str,
+    skip: int = Query(0, ge=0, description="Pagination offset"),
+    limit: int = Query(100, ge=1, le=500, description="Maximum timeline events to return"),
+    db: Session = Depends(get_db),
+):
     """
     Returns a unified chronological timeline combining news reports, official bulletins,
     evidence validations, mutations sequencing, healthcare capacity metrics, and simulated events.
     """
     timeline: List[TimelineEvent] = []
 
-    # 1. Ingested News Reports
-    reports = db.query(NewsReport).filter(NewsReport.disease.ilike(f"%{disease}%")).all()
+    # 1. Ingested News Reports (eagerly load verification_result)
+    reports = (
+        db.query(NewsReport)
+        .options(joinedload(NewsReport.verification_result))
+        .filter(NewsReport.disease.ilike(f"%{disease}%"))
+        .all()
+    )
     for r in reports:
         timeline.append(TimelineEvent(
             event_type="NEWS",
@@ -481,6 +531,6 @@ def get_disease_intelligence_timeline(disease: str, db: Session = Depends(get_db
             metadata={"severity_multiplier": m.severity_multiplier}
         ))
 
-    # Sort chronological sorting (newest first or oldest first? Let's sort oldest first for chronological evolution, or newest first. Let's do newest first for analyst review).
+    # Sort chronologically newest first and apply pagination
     timeline.sort(key=lambda x: x.timestamp, reverse=True)
-    return timeline
+    return timeline[skip : skip + limit]

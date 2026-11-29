@@ -2,6 +2,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from typing import List
+import uuid
 
 from backend.database.session import get_db
 from backend.database.models import User
@@ -41,8 +42,16 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="JWT token payload is missing subject identifier claim.",
         )
-        
-    user = db.query(User).filter(User.id == user_id).first()
+
+    try:
+        user_uuid = uuid.UUID(str(user_id))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="JWT token subject identifier is malformed.",
+        )
+
+    user = db.query(User).filter(User.id == user_uuid).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -69,9 +78,9 @@ class RoleChecker:
 
     def __call__(self, current_user: User = Depends(get_current_user)) -> User:
         user_role = current_user.role.lower()
-        
-        # Admin bypasses role checks
-        if user_role == "admin" or user_role in self.allowed_roles:
+
+        # Admin / administrator super-user bypasses role checks
+        if user_role in {"admin", "administrator"} or user_role in self.allowed_roles:
             return current_user
             
         raise HTTPException(

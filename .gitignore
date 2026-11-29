@@ -7,6 +7,7 @@ frontend/.next/
 # Environment
 .env
 .env.*
+!.env.example
 .env.local
 
 # Python
@@ -20,10 +21,13 @@ __pycache__/
 dist/
 build/
 
-# Database
+# Database & Runtime ML Model Artifacts
 *.db
 *.sqlite
 *.sqlite3
+*.joblib
+backend/ml/**/saved_models/
+backend/ml/saved_comparisons/
 
 # TypeScript
 *.tsbuildinfo

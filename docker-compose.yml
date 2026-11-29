@@ -1,20 +1,18 @@
-version: '3.8'
-
 services:
   db:
     image: postgres:15-alpine
     container_name: who_eoc_database
     restart: always
     environment:
-      POSTGRES_DB: pandemic_intel
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-pandemic_intel}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d pandemic_intel"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-pandemic_intel}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -40,8 +38,13 @@ services:
     container_name: who_eoc_backend
     restart: always
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@db:5432/pandemic_intel
-      - REDIS_URL=redis://redis:6379/0
+      - PYTHONPATH=/app
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - REQUIRE_POSTGRES=${REQUIRE_POSTGRES:-true}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@db:5432/pandemic_intel}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-who-eoc-emergency-tactical-secret-key-2026}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost,http://localhost:3000}
     ports:
       - "8000:8000"
     depends_on:
@@ -49,21 +52,32 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     command: >
-      sh -c "python backend/database/seed.py && uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+      sh -c "python -m alembic -c backend/alembic.ini upgrade head && python -m backend.database.seed && uvicorn backend.main:app --host 0.0.0.0 --port 8000"
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
     container_name: who_eoc_frontend
     restart: always
     ports:
       - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
   nginx:
     image: nginx:stable-alpine
@@ -74,8 +88,10 @@ services:
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      - backend
-      - frontend
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
 
 volumes:
   pgdata:

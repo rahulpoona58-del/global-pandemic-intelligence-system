@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import String, Text, DateTime, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -33,7 +33,11 @@ class NewsReport(Base, AuditMixin):
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
 
     # Ingestion Metadata
-    retrieval_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=True)
+    retrieval_time: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=True
+    )
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
 

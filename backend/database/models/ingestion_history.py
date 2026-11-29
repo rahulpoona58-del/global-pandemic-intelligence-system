@@ -1,6 +1,6 @@
 import uuid
-from datetime import datetime, timezone
-from sqlalchemy import ForeignKey, String, Integer, Text, DateTime
+from datetime import date, datetime, timezone
+from sqlalchemy import ForeignKey, String, Integer, Float, Text, Date, DateTime
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from backend.database.base import Base, AuditMixin
@@ -29,8 +29,13 @@ class IngestionHistory(Base, AuditMixin):
         nullable=False,
         index=True
     )
-    status: Mapped[str] = mapped_column(String(50), nullable=False, index=True)  # SUCCESS, FAILED
+    status: Mapped[str] = mapped_column(String(50), nullable=False, index=True)  # SUCCESS, PARTIAL, RATE_LIMITED, UNAVAILABLE, FAILED
     records_count: Mapped[int] = mapped_column(Integer(), default=0, nullable=False)
+    records_skipped_duplicates: Mapped[int] = mapped_column(Integer(), default=0, server_default="0", nullable=False)
+    records_rejected_validation: Mapped[int] = mapped_column(Integer(), default=0, server_default="0", nullable=False)
+    latest_observation_date: Mapped[date | None] = mapped_column(Date(), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    duration_ms: Mapped[float | None] = mapped_column(Float(), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     # Relationships

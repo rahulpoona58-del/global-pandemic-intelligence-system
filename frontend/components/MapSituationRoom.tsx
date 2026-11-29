@@ -186,7 +186,7 @@ export default function MapSituationRoom({
                 {country.name.toUpperCase()}
               </span>
               <span className={`text-[8px] font-bold ${colors.text}`}>
-                {countryThreatLevels[country.code] || "MONITORED"} // {cases.toLocaleString()} CAS
+                {countryThreatLevels[country.code] || "MONITORED"} {"//"} {cases.toLocaleString()} CAS
               </span>
             </div>
           </div>

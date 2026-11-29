@@ -43,7 +43,8 @@ class AdvisorEngine:
 
         # Fallback values if database is empty
         cases_val = latest_cases.active_cases if latest_cases else 0
-        trans_rate = latest_cases.transmission_rate if latest_cases else 1.0
+        trans_rate = latest_cases.transmission_rate if latest_cases else None
+        trans_rate_display = f"{trans_rate:.2f}" if trans_rate is not None else "Unavailable"
         vax_pct = latest_vax.population_vaccinated_pct if latest_vax else 0.0
         stress_idx = latest_capacity.hospital_stress_index if latest_capacity else 0.0
         risk_score = latest_risk.overall_risk_score if latest_risk else 0.0
@@ -95,7 +96,7 @@ class AdvisorEngine:
         # Custom tailored insights based on specific capacity stats
         insights = []
         if latest_capacity:
-            if latest_capacity.occupied_icu_beds / latest_capacity.total_icu_beds > 0.85:
+            if latest_capacity.total_icu_beds > 0 and (latest_capacity.occupied_icu_beds / latest_capacity.total_icu_beds) > 0.85:
                 insights.append(
                     f"Critically high ICU bed occupancy ({round(latest_capacity.occupied_icu_beds/latest_capacity.total_icu_beds*100, 1)}%). Urgent diversion of stable patients to secondary treatment hubs is advised."
                 )
@@ -127,7 +128,7 @@ class AdvisorEngine:
 
 #### 1. PRIMARY SYSTEM TELEMETRY
 * **Active Outbreak Cases**: {cases_val:,}
-* **Active R-Transmission Rate**: {trans_rate:.2f}
+* **Active R-Transmission Rate**: {trans_rate_display}
 * **Immunization Coverage**: {vax_pct:.1f}%
 * **Hospital Strains Coefficient**: {stress_idx:.1f} / 100
 

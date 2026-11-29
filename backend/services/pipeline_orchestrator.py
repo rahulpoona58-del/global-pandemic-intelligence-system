@@ -29,17 +29,17 @@ class PipelineOrchestratorService:
         
         # 3. Create or Fetch Monitored Disease Event
         disease_name = claims_data.get("disease") or report.disease or "Unknown Pathogen"
-        country_code = claims_data.get("country_code") or "USA" # default fallback
-        
-        # Match country coordinates or lookup from database
+        raw_country = claims_data.get("country") or report.country or "United States"
+
+        # Match country coordinates or lookup from database by code or name
         from backend.database.models import Country
-        country = db.query(Country).filter(Country.code == country_code).first()
+        country = db.query(Country).filter(
+            (Country.code == str(raw_country).upper()) |
+            (Country.name.ilike(f"%{raw_country}%"))
+        ).first()
         if not country:
-            country = db.query(Country).first() # Fallback to first country
-            if country:
-                country_code = country.code
-            else:
-                country_code = "USA"
+            country = db.query(Country).first()
+        country_code = country.code if country else "USA"
 
         # Check for existing disease event
         disease_event = db.query(DiseaseEvent).filter(
@@ -47,13 +47,17 @@ class PipelineOrchestratorService:
             DiseaseEvent.country_code == country_code
         ).first()
 
-        # Gather health and vax metrics for risk calculations
+        # Gather latest health and vax metrics for risk calculations
         from backend.database.models import HealthcareCapacity, VaccinationMetric
         hc = None
         vax = None
         if country:
-            hc = db.query(HealthcareCapacity).filter(HealthcareCapacity.country_id == country.id).first()
-            vax = db.query(VaccinationMetric).filter(VaccinationMetric.country_id == country.id).first()
+            hc = db.query(HealthcareCapacity).filter(
+                HealthcareCapacity.country_id == country.id
+            ).order_by(HealthcareCapacity.date.desc()).first()
+            vax = db.query(VaccinationMetric).filter(
+                VaccinationMetric.country_id == country.id
+            ).order_by(VaccinationMetric.date.desc()).first()
 
         cases_count = claims_data.get("cases") or report.reported_cases or 100
         deaths_count = claims_data.get("deaths") or report.reported_deaths or 0

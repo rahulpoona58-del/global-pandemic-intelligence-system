@@ -1,4 +1,4 @@
-name: Production Readiness CI/CD Pipeline
+name: CI & Quality Verification
 
 on:
   push:
@@ -8,14 +8,14 @@ on:
 
 jobs:
   backend-testing:
-    name: Backend Test Suite (Python 3.11)
+    name: Backend & ML Test Suite (Python 3.11)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -29,24 +29,32 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r backend/requirements.txt
-          pip install pytest httpx
+          pip install httpx
+
+      - name: Initialize Schema & Seed Local Test Database
+        run: |
+          python -m backend.database.seed
+        env:
+          DISABLE_BACKGROUND_SCHEDULER: "true"
+          JWT_SECRET_KEY: ci-test-secret-key-at-least-32-chars-long
 
       - name: Run Pytest Suite
         run: |
-          pytest
+          pytest -p no:cacheprovider -v
         env:
-          JWT_SECRET_KEY: ci-test-secret-key-placeholder-2026
+          DISABLE_BACKGROUND_SCHEDULER: "true"
+          JWT_SECRET_KEY: ci-test-secret-key-at-least-32-chars-long
           REDIS_URL: redis://localhost:6379/0
 
   frontend-validation:
-    name: Frontend Compilation (Next.js & TypeScript)
+    name: Frontend Typecheck & Build (Next.js)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: '18'
           cache: 'npm'
@@ -56,10 +64,26 @@ jobs:
         working-directory: frontend
         run: npm ci --legacy-peer-deps
 
+      - name: Run ESLint Verification
+        working-directory: frontend
+        run: npm run lint
+
       - name: Run TypeScript Verification
         working-directory: frontend
-        run: npx tsc --noEmit
+        run: npx tsc --noEmit --incremental false
 
       - name: Compile Production Build
         working-directory: frontend
         run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  infrastructure-validation:
+    name: Docker Compose & Config Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository Code
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet || docker-compose config -q

@@ -1,408 +1,711 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { AlertCircle, ShieldAlert, Zap, Box, CheckCircle2, Globe, Sparkles, Loader2, RefreshCw } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  Filter,
+  Globe,
+  Info,
+  Loader2,
+  Radar,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Zap,
+} from "lucide-react";
+import { fetchEOC } from "@/lib/api";
 
-export interface SystemAlert {
+export interface AlertItem {
   id: string;
   countryCode: string | null;
-  countryName: string | null;
-  type: "HOTSPOT" | "MUTATION" | "SHORTAGE" | "CAPACITY";
-  severity: "INFO" | "WARNING" | "CRITICAL";
+  countryName?: string | null;
+  type: "HOTSPOT" | "MUTATION" | "CAPACITY" | "SHORTAGE" | "SYSTEM" | string;
+  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | string;
   title: string;
   message: string;
   timestamp: string;
-  isResolved: boolean;
+  isResolved?: boolean;
 }
 
 interface OutbreakFeedProps {
-  alerts: SystemAlert[];
+  alerts: AlertItem[];
   onAlertClick: (countryCode: string) => void;
-  token?: string;
+  selectedCountryCode: string;
+  selectedCountryName: string;
+  token: string;
+  diseaseFilter?: string;
+  onDiseaseFilterChange?: (disease: string) => void;
+  isLoadingAlerts?: boolean;
+  isErrorAlerts?: boolean;
 }
 
-export default function OutbreakFeed({ alerts, onAlertClick, token }: OutbreakFeedProps) {
-  const [feedType, setFeedType] = useState<"ALERTS" | "VERIFICATION">("ALERTS");
-  const [activeFilter, setActiveFilter] = useState<string>("ALL");
+interface IngestionPublicRecord {
+  id: string;
+  source_name: string;
+  source_url: string | null;
+  collected_at: string;
+  observation_date: string;
+  country_code: string | null;
+  country_or_region: string;
+  disease: string;
+  pathogen: string | null;
+  new_cases: number | null;
+  cumulative_cases: number | null;
+  new_deaths: number | null;
+  cumulative_deaths: number | null;
+}
+
+interface AnomalyResponse {
+  success: boolean;
+  country_code: string;
+  country_name: string;
+  evaluated_days: number;
+  flagged_anomalies_count: number;
+  outbreak_signals_count: number;
+  non_outbreak_anomalies_count: number;
+  disclaimer?: string;
+  anomalies: Array<{
+    date: string;
+    anomaly_score: number;
+    anomaly_category: string;
+    is_outbreak_signal: boolean;
+    classification_reason: string;
+    severity: string;
+    detector_summary: string;
+    feature_drivers?: Record<string, any>;
+  }>;
+}
+
+export default function OutbreakFeed({
+  alerts,
+  onAlertClick,
+  selectedCountryCode,
+  selectedCountryName,
+  token,
+  diseaseFilter = "ALL",
+  onDiseaseFilterChange,
+  isLoadingAlerts = false,
+  isErrorAlerts = false,
+}: OutbreakFeedProps) {
+  const [feedTab, setFeedTab] = useState<"ALERTS" | "DISEASE_INTEL" | "ANOMALIES">("ALERTS");
+  const [typeFilter, setTypeFilter] = useState<string>("ALL");
+  const [severityFilter, setSeverityFilter] = useState<string>("ALL");
+  const [sourceFilter, setSourceFilter] = useState<string>("ALL");
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
-  const [verifications, setVerifications] = useState<Record<string, any>>({});
+  const [verifyError, setVerifyError] = useState<string | null>(null);
 
-  // 1. Fetch Ingested News Reports using React Query
-  const { data: newsReports = [], isLoading: isLoadingNews, refetch: refetchNews } = useQuery({
-    queryKey: ["news-reports-feed"],
-    queryFn: async () => {
-      if (!token) return [];
-      const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 
-        (typeof window !== "undefined" && window.location.hostname === "localhost" 
-          ? "http://localhost:8000" 
-          : "https://api-pandemic-intelligence.antigravity.app");
-
-      const res = await fetch(`${API_BASE_URL}/api/news`, {
-        headers: {
-          "Authorization": `Bearer ${token}`,
-          "Content-Type": "application/json"
-        }
-      });
-      if (!res.ok) return [];
-      return res.json();
-    },
-    enabled: !!token && feedType === "VERIFICATION"
+  // Disease News Feed
+  const {
+    data: newsReports = [],
+    isLoading: isLoadingNews,
+    isError: isErrorNews,
+    refetch: refetchNews,
+  } = useQuery({
+    queryKey: ["diseaseNews"],
+    queryFn: () => fetchEOC<any[]>("/api/news?limit=40", token),
+    refetchInterval: 60000,
+    enabled: feedTab === "DISEASE_INTEL",
   });
 
-  // Pre-load active verifications history to prevent needing to re-trigger
-  useQuery({
-    queryKey: ["verification-history-feed"],
-    queryFn: async () => {
-      if (!token) return [];
-      const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      const res = await fetch(`${API_BASE_URL}/api/verification/history`, {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const history = await res.json();
-        const mapping: Record<string, any> = {};
-        history.forEach((h: any) => {
-          if (!mapping[h.news_report_id]) {
-            mapping[h.news_report_id] = h;
-          }
-        });
-        setVerifications(prev => ({ ...prev, ...mapping }));
+  // Normalized Multi-Disease Public Health Records
+  const {
+    data: publicRecords = [],
+    isLoading: isLoadingRecords,
+    isError: isErrorRecords,
+    refetch: refetchRecords,
+  } = useQuery({
+    queryKey: ["ingestionPublicRecords", diseaseFilter],
+    queryFn: () => {
+      const qs = new URLSearchParams({ limit: "40" });
+      if (diseaseFilter && diseaseFilter !== "ALL") {
+        qs.set("disease", diseaseFilter);
       }
-      return [];
+      return fetchEOC<IngestionPublicRecord[]>(`/api/ingestion/records?${qs.toString()}`, token);
     },
-    enabled: !!token && feedType === "VERIFICATION"
+    refetchInterval: 60000,
+    enabled: feedTab === "DISEASE_INTEL",
   });
+
+  // Verification History
+  const { data: verificationHistory = [], refetch: refetchVerifications } = useQuery({
+    queryKey: ["verificationHistory"],
+    queryFn: () => fetchEOC<any[]>("/api/verification/history", token),
+    enabled: feedTab === "DISEASE_INTEL",
+  });
+
+  // Isolation Forest Anomaly Detection for active country
+  const {
+    data: anomalyData,
+    isLoading: isLoadingAnomalies,
+    isError: isErrorAnomalies,
+    error: anomalyError,
+    refetch: refetchAnomalies,
+  } = useQuery<AnomalyResponse>({
+    queryKey: ["mlAnomalies", selectedCountryCode],
+    queryFn: () => fetchEOC<AnomalyResponse>(`/api/ml/anomalies/${selectedCountryCode}`, token),
+    enabled: feedTab === "ANOMALIES" && Boolean(selectedCountryCode),
+    retry: 1,
+  });
+
+  const verificationsMap = useMemo(() => {
+    const map: Record<string, any> = {};
+    verificationHistory.forEach((v: any) => {
+      if (v.news_report_id) map[v.news_report_id] = v;
+    });
+    return map;
+  }, [verificationHistory]);
 
   const handleVerifyReport = async (e: React.MouseEvent, reportId: string) => {
     e.stopPropagation();
-    if (verifyingId) return;
+    setVerifyError(null);
     setVerifyingId(reportId);
-
     try {
-      const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      const res = await fetch(`${API_BASE_URL}/api/verify`, {
+      await fetchEOC("/api/verify", token, {
         method: "POST",
-        headers: {
-          "Authorization": `Bearer ${token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ news_report_id: reportId })
+        body: JSON.stringify({ news_report_id: reportId }),
       });
-      if (res.ok) {
-        const result = await res.json();
-        setVerifications(prev => ({ ...prev, [reportId]: result }));
-      }
-    } catch (err) {
-      console.error("Verification failed:", err);
+      await refetchVerifications();
+    } catch (err: any) {
+      setVerifyError(err?.message || "Verification pipeline request failed.");
     } finally {
       setVerifyingId(null);
     }
   };
 
-  const filteredAlerts = alerts.filter(al => {
-    if (activeFilter === "ALL") return true;
-    return al.type === activeFilter;
-  });
+  const filteredAlerts = useMemo(() => {
+    return alerts.filter((a) => {
+      const matchType = typeFilter === "ALL" || a.type?.toUpperCase() === typeFilter;
+      const matchSev = severityFilter === "ALL" || a.severity?.toUpperCase() === severityFilter;
+      return matchType && matchSev;
+    });
+  }, [alerts, typeFilter, severityFilter]);
+
+  const availableDiseases = useMemo(() => {
+    const set = new Set<string>();
+    newsReports.forEach((n: any) => {
+      if (n.disease) set.add(String(n.disease));
+    });
+    publicRecords.forEach((r) => {
+      if (r.disease) set.add(String(r.disease));
+    });
+    return ["ALL", ...Array.from(set).sort()];
+  }, [newsReports, publicRecords]);
+
+  const availableSources = useMemo(() => {
+    const set = new Set<string>();
+    newsReports.forEach((n: any) => {
+      if (n.source) set.add(String(n.source));
+    });
+    publicRecords.forEach((r) => {
+      if (r.source_name) set.add(String(r.source_name));
+    });
+    return ["ALL", ...Array.from(set).sort()];
+  }, [newsReports, publicRecords]);
+
+  const filteredNews = useMemo(() => {
+    return newsReports.filter((n: any) => {
+      const matchDis =
+        diseaseFilter === "ALL" ||
+        (n.disease && String(n.disease).toLowerCase().includes(diseaseFilter.toLowerCase()));
+      const matchSrc = sourceFilter === "ALL" || n.source === sourceFilter;
+      return matchDis && matchSrc;
+    });
+  }, [newsReports, diseaseFilter, sourceFilter]);
+
+  const filteredPublicRecords = useMemo(() => {
+    return publicRecords.filter((r) => {
+      const matchSrc = sourceFilter === "ALL" || r.source_name === sourceFilter;
+      return matchSrc;
+    });
+  }, [publicRecords, sourceFilter]);
+
+  const getSeverityBadge = (severity: string) => {
+    const s = (severity || "").toUpperCase();
+    if (s === "CRITICAL") return "bg-rose-500/15 text-rose-300 border-rose-500/40";
+    if (s === "HIGH") return "bg-amber-500/15 text-amber-300 border-amber-500/40";
+    if (s === "MEDIUM" || s === "ELEVATED") return "bg-cyan-500/15 text-cyan-300 border-cyan-500/40";
+    return "bg-emerald-500/15 text-emerald-300 border-emerald-500/40";
+  };
 
   const getAlertIcon = (type: string, severity: string) => {
-    const size = "w-3.5 h-3.5";
-    if (severity === "CRITICAL") {
-      return <ShieldAlert className={`${size} text-[#D32F2F]`} />;
-    }
-    switch (type) {
-      case "HOTSPOT":
-        return <Zap className={`${size} text-[#ED6C02]`} />;
-      case "MUTATION":
-        return <AlertCircle className={`${size} text-[#0F4C81]`} />;
-      case "SHORTAGE":
-        return <Box className={`${size} text-[#ED6C02]`} />;
-      default:
-        return <CheckCircle2 className={`${size} text-[#2E7D32]`} />;
-    }
-  };
-
-  const getSeverityStyles = (severity: string) => {
-    switch (severity) {
-      case "CRITICAL":
-        return "border-l-3 border-l-[#D32F2F] bg-red-50/40 hover:bg-red-50";
-      case "WARNING":
-        return "border-l-3 border-l-[#ED6C02] bg-amber-50/30 hover:bg-amber-50/50";
-      default:
-        return "border-l-3 border-l-slate-400 bg-slate-50/50 hover:bg-slate-100/80";
-    }
-  };
-
-  const getVerificationBadgeStyles = (status: string) => {
-    switch (status) {
-      case "CONFIRMED":
-        return "bg-[#2E7D32] text-white";
-      case "LIKELY_TRUE":
-        return "bg-[#0F4C81] text-white";
-      case "UNVERIFIED":
-        return "bg-slate-500 text-white";
-      case "CONFLICTING_EVIDENCE":
-        return "bg-[#ED6C02] text-white";
-      case "LIKELY_FALSE":
-        return "bg-[#D32F2F] text-white";
-      default:
-        return "bg-slate-400 text-white";
-    }
+    const t = (type || "").toUpperCase();
+    const s = (severity || "").toUpperCase();
+    if (t === "MUTATION") return <Zap className="w-3.5 h-3.5 text-amber-400" />;
+    if (t === "CAPACITY" || t === "SHORTAGE") return <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />;
+    if (s === "CRITICAL") return <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />;
+    return <Activity className="w-3.5 h-3.5 text-cyan-400" />;
   };
 
   return (
-    <div className="absolute top-28 left-4 bottom-6 w-80 z-40 flex flex-col gap-3 pointer-events-auto">
-      
-      {/* Tab Switcher */}
-      <div className="bg-white border border-slate-200 p-1.5 rounded-lg shadow-sm grid grid-cols-2 gap-1 text-[10px] font-bold">
+    <div className="eoc-panel flex flex-col h-[560px] lg:h-[680px] overflow-hidden">
+      {/* Navigation Tabs */}
+      <div className="p-2 border-b border-[#1E2E4A] bg-[#060D1A]/80 grid grid-cols-3 gap-1 shrink-0">
         <button
-          onClick={() => setFeedType("ALERTS")}
-          className={`py-1.5 rounded-md text-center transition-all ${
-            feedType === "ALERTS"
-              ? "bg-[#0F4C81] text-white"
-              : "text-slate-500 hover:bg-slate-50"
+          type="button"
+          onClick={() => setFeedTab("ALERTS")}
+          className={`py-2 px-2 rounded-md text-[11px] font-bold tracking-wide transition-colors flex items-center justify-center gap-1.5 ${
+            feedTab === "ALERTS"
+              ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+              : "text-slate-400 hover:text-slate-200 hover:bg-[#111E33]"
           }`}
         >
-          Outbreak Alerts
+          <AlertTriangle className="w-3.5 h-3.5" />
+          Alerts ({alerts.length})
         </button>
         <button
-          onClick={() => setFeedType("VERIFICATION")}
-          className={`py-1.5 rounded-md text-center transition-all ${
-            feedType === "VERIFICATION"
-              ? "bg-[#0F4C81] text-white"
-              : "text-slate-500 hover:bg-slate-50"
+          type="button"
+          onClick={() => setFeedTab("DISEASE_INTEL")}
+          className={`py-2 px-2 rounded-md text-[11px] font-bold tracking-wide transition-colors flex items-center justify-center gap-1.5 ${
+            feedTab === "DISEASE_INTEL"
+              ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+              : "text-slate-400 hover:text-slate-200 hover:bg-[#111E33]"
           }`}
         >
-          AI Disease Intel
+          <Globe className="w-3.5 h-3.5" />
+          Outbreaks
+        </button>
+        <button
+          type="button"
+          onClick={() => setFeedTab("ANOMALIES")}
+          className={`py-2 px-2 rounded-md text-[11px] font-bold tracking-wide transition-colors flex items-center justify-center gap-1.5 ${
+            feedTab === "ANOMALIES"
+              ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+              : "text-slate-400 hover:text-slate-200 hover:bg-[#111E33]"
+          }`}
+        >
+          <Radar className="w-3.5 h-3.5" />
+          Anomalies
         </button>
       </div>
 
-      {feedType === "ALERTS" ? (
-        <>
-          {/* Category Filter Header */}
-          <div className="bg-white border border-slate-200 p-3.5 rounded-lg flex flex-col gap-2 shadow-sm">
+      {/* TAB 1: SURVEILLANCE ALERTS */}
+      {feedTab === "ALERTS" && (
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <div className="p-3 border-b border-[#1E2E4A] bg-[#0B1526] flex flex-col gap-2 shrink-0">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-[10px] text-[#0F4C81] tracking-wider uppercase font-mono">
-                Surveillance Feed
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <Filter className="w-3.5 h-3.5 text-cyan-400" /> Alert Triage Filters
               </span>
-              <span className="text-[9px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
-                {filteredAlerts.length} Events
+              <span className="tech-mono text-[10px] text-slate-400">
+                {filteredAlerts.length} / {alerts.length} shown
               </span>
             </div>
 
-            {/* Categories grid */}
-            <div className="grid grid-cols-5 gap-1 text-[8.5px] font-bold">
-              {["ALL", "HOTSPOT", "MUTATION", "CAPACITY", "SHORTAGE"].map(filter => (
+            <div className="grid grid-cols-5 gap-1 text-[10px] font-bold">
+              {["ALL", "HOTSPOT", "MUTATION", "CAPACITY", "SHORTAGE"].map((f) => (
                 <button
-                  key={filter}
-                  onClick={() => setActiveFilter(filter)}
-                  className={`py-1.5 rounded text-center truncate border transition-all ${
-                    activeFilter === filter
-                      ? "bg-[#0F4C81] border-[#0F4C81] text-white font-bold"
-                      : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
+                  key={f}
+                  type="button"
+                  onClick={() => setTypeFilter(f)}
+                  className={`py-1 rounded border truncate transition-colors ${
+                    typeFilter === f
+                      ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
+                      : "bg-[#060D1A] border-[#1E2E4A] text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  {filter === "CAPACITY" ? "ICU" : filter === "SHORTAGE" ? "GEAR" : filter}
+                  {f === "CAPACITY" ? "ICU" : f === "SHORTAGE" ? "PPE" : f}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <span className="text-slate-500 font-semibold">Severity:</span>
+              {["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW"].map((sev) => (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => setSeverityFilter(sev)}
+                  className={`px-2 py-0.5 rounded border font-semibold transition-colors ${
+                    severityFilter === sev
+                      ? "bg-[#111E33] border-cyan-400/50 text-cyan-200"
+                      : "bg-[#060D1A] border-[#1E2E4A] text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {sev}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Chronological Alerts List */}
-          <div className="flex-1 bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden flex flex-col">
-            <div className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-2.5">
-              <AnimatePresence initial={false}>
-                {filteredAlerts.length > 0 ? (
-                  filteredAlerts.map(alert => (
-                    <motion.div
-                      key={alert.id}
-                      layout
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0 }}
-                      onClick={() => alert.countryCode && onAlertClick(alert.countryCode)}
-                      className={`p-3 rounded border border-slate-100 hover:border-slate-300 cursor-pointer transition-all flex flex-col gap-1.5 ${getSeverityStyles(
-                        alert.severity
-                      )}`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          {getAlertIcon(alert.type, alert.severity)}
-                          <span className="text-[9px] font-bold tracking-wider text-slate-500 uppercase">
-                            {alert.type}
-                          </span>
-                        </div>
-                        {alert.countryName && (
-                          <span className="text-[8.5px] font-semibold text-[#0F4C81] bg-[#0F4C81]/10 px-1.5 py-0.5 rounded uppercase">
-                            {alert.countryName}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-col gap-0.5">
-                        <h3 className="text-[10px] font-bold text-slate-800 tracking-tight leading-tight">
-                          {alert.title}
-                        </h3>
-                        <p className="text-[9.5px] text-slate-500 leading-normal">
-                          {alert.message}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[8px] font-medium text-slate-400 border-t border-slate-100 pt-1.5 mt-0.5 uppercase">
-                        <span>Sector: {alert.countryCode || "GLOBAL"}</span>
-                        <span>
-                          {new Date(alert.timestamp).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit"
-                          })}{" "}
-                          UTC
+          <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5">
+            {isLoadingAlerts ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-slate-400 py-16">
+                <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
+                <span className="text-xs font-mono">Loading surveillance alerts...</span>
+              </div>
+            ) : isErrorAlerts ? (
+              <div className="p-4 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                <span>Unable to retrieve alerts from backend API. Check server connection.</span>
+              </div>
+            ) : filteredAlerts.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 py-16 text-slate-400">
+                <CheckCircle2 className="w-7 h-7 text-emerald-400/70" />
+                <p className="text-xs font-semibold text-slate-300">No Alerts Match Current Filters</p>
+                <p className="text-[11px] text-slate-500">
+                  Adjust category or severity filters to view logged sector alerts.
+                </p>
+              </div>
+            ) : (
+              filteredAlerts.map((alert) => (
+                <button
+                  key={alert.id}
+                  type="button"
+                  onClick={() => alert.countryCode && onAlertClick(alert.countryCode)}
+                  className="w-full text-left eoc-subcard p-3 hover:border-cyan-500/50 transition-colors flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {getAlertIcon(alert.type, alert.severity)}
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                        {alert.type}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {alert.countryName && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111E33] border border-[#1E2E4A] text-cyan-300 font-semibold">
+                          {alert.countryName}
                         </span>
-                      </div>
-                    </motion.div>
-                  ))
-                ) : (
-                  <div className="flex-grow flex flex-col items-center justify-center text-center p-6 gap-2 py-40">
-                    <CheckCircle2 className="w-8 h-8 text-slate-300" />
-                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                      No Alerts Logged
+                      )}
+                      <span
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded border uppercase ${getSeverityBadge(
+                          alert.severity
+                        )}`}
+                      >
+                        {alert.severity}
+                      </span>
+                    </div>
+                  </div>
+                  <h4 className="text-xs font-bold text-slate-100 leading-snug">{alert.title}</h4>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">{alert.message}</p>
+                  <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 border-t border-[#1E2E4A]/70">
+                    <span className="tech-mono">SECTOR: {alert.countryCode || "GLOBAL"}</span>
+                    <span className="tech-mono">
+                      {alert.timestamp ? new Date(alert.timestamp).toLocaleString() : "Timestamp unavailable"}
                     </span>
                   </div>
-                )}
-              </AnimatePresence>
-            </div>
-            
-            <div className="h-6 shrink-0 border-t border-slate-100 bg-slate-50 px-3 flex items-center justify-between text-[8px] text-slate-400 font-mono font-bold tracking-wider">
-              <span>SCANNER STATUS: ONLINE</span>
-              <span>SURVEILLANCE: ACTIVE</span>
-            </div>
+                </button>
+              ))
+            )}
           </div>
-        </>
-      ) : (
-        /* AI Disease Verification Panel */
-        <div className="flex-1 bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden flex flex-col">
-          
-          <div className="p-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 shrink-0">
-            <span className="font-bold text-[10px] text-[#0F4C81] tracking-wider uppercase font-mono">
-              AI Verification Pipeline
-            </span>
-            <button 
-              onClick={() => refetchNews()}
-              className="text-[8.5px] font-bold text-slate-500 hover:text-slate-800 uppercase flex items-center gap-1"
-            >
-              <RefreshCw className="w-2.5 h-2.5" /> Refresh
-            </button>
-          </div>
+        </div>
+      )}
 
-          <div className="flex-grow overflow-y-auto p-3.5 flex flex-col gap-3">
-            {isLoadingNews ? (
-              <div className="flex-grow flex flex-col items-center justify-center p-6 gap-2 py-40">
-                <Loader2 className="w-6 h-6 animate-spin text-[#0F4C81]" />
-                <span className="text-[9px] font-bold text-slate-400 uppercase">Fetching feeds...</span>
-              </div>
-            ) : newsReports.length > 0 ? (
-              newsReports.map((report: any) => {
-                const verifiedObj = verifications[report.id];
-                return (
-                  <div
-                    key={report.id}
-                    className="p-3 bg-white border border-slate-200 rounded-lg hover:border-slate-300 transition-all flex flex-col gap-2 shadow-sm"
-                  >
-                    {/* Source & Badge */}
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-tight truncate max-w-[130px]" title={report.source}>
-                        {report.source}
-                      </span>
-                      {verifiedObj ? (
-                        <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded tracking-wide ${getVerificationBadgeStyles(verifiedObj.status)}`}>
-                          {verifiedObj.status.replace("_", " ")}
-                        </span>
-                      ) : (
-                        <span className="text-[8px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
-                          UNVERIFIED
-                        </span>
-                      )}
-                    </div>
+      {/* TAB 2: MULTI-DISEASE OUTBREAK MONITORING & VERIFICATION */}
+      {feedTab === "DISEASE_INTEL" && (
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <div className="p-3 border-b border-[#1E2E4A] bg-[#0B1526] flex flex-col gap-2 shrink-0">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                WHO / CDC Disease Surveillance Feeds
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  refetchNews();
+                  refetchRecords();
+                }}
+                className="text-[10px] font-semibold text-slate-300 hover:text-cyan-300 flex items-center gap-1 px-2 py-1 rounded border border-[#1E2E4A] bg-[#060D1A]"
+              >
+                <RefreshCw className="w-3 h-3" /> Sync Feeds
+              </button>
+            </div>
 
-                    {/* Headline */}
-                    <div className="flex flex-col gap-0.5">
-                      <h4 className="text-[10px] font-bold text-slate-800 leading-tight">
-                        {report.title}
-                      </h4>
-                      <p className="text-[9.5px] text-slate-500 leading-normal line-clamp-3">
-                        {report.content}
-                      </p>
-                    </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <select
+                aria-label="Filter by disease"
+                value={diseaseFilter}
+                onChange={(e) => onDiseaseFilterChange?.(e.target.value)}
+                className="bg-[#060D1A] border border-[#1E2E4A] rounded px-2 py-1.5 text-slate-200 focus:outline-none focus:border-cyan-400"
+              >
+                {availableDiseases.map((d) => (
+                  <option key={d} value={d}>
+                    {d === "ALL" ? "All Diseases / Pathogens" : d}
+                  </option>
+                ))}
+              </select>
 
-                    {/* Meta stats */}
-                    <div className="grid grid-cols-2 gap-2 text-[9px] bg-slate-50 p-2 rounded text-slate-600 font-sans">
-                      <div>
-                        <span className="text-slate-400 font-medium uppercase text-[8px] block">Disease</span>
-                        <span className="font-bold text-slate-700">{report.disease || "Unknown"}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400 font-medium uppercase text-[8px] block">Location</span>
-                        <span className="font-bold text-slate-700">{report.country || "Global"}</span>
-                      </div>
-                      {report.reported_cases !== null && (
-                        <div>
-                          <span className="text-slate-400 font-medium uppercase text-[8px] block">Cases</span>
-                          <span className="font-bold text-[#ED6C02]">{report.reported_cases}</span>
-                        </div>
-                      )}
-                      {report.reported_deaths !== null && (
-                        <div>
-                          <span className="text-slate-400 font-medium uppercase text-[8px] block">Deaths</span>
-                          <span className="font-bold text-[#D32F2F]">{report.reported_deaths}</span>
-                        </div>
-                      )}
-                    </div>
+              <select
+                aria-label="Filter by source"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="bg-[#060D1A] border border-[#1E2E4A] rounded px-2 py-1.5 text-slate-200 focus:outline-none focus:border-cyan-400"
+              >
+                {availableSources.map((s) => (
+                  <option key={s} value={s}>
+                    {s === "ALL" ? "All Public Health Sources" : s}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-                    {/* Verify Action / Confidence Output */}
-                    <div className="flex items-center justify-between border-t border-slate-100 pt-2 mt-1">
-                      <span className="text-[8px] text-slate-400 font-mono">
-                        {new Date(report.publication_date).toLocaleDateString()}
-                      </span>
-                      {verifiedObj ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[8.5px] text-slate-500">
-                            Confidence: <strong className="text-slate-700">{verifiedObj.confidence_score}%</strong>
-                          </span>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={(e) => handleVerifyReport(e, report.id)}
-                          disabled={verifyingId !== null}
-                          className="h-6.5 px-2 bg-[#0F4C81] hover:bg-[#0A3D69] text-white rounded text-[8.5px] font-bold uppercase transition-all flex items-center gap-1 disabled:opacity-50"
-                        >
-                          {verifyingId === report.id ? (
-                            <>
-                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> Verifying
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles className="w-2.5 h-2.5" /> AI Verify
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="flex-grow flex flex-col items-center justify-center text-center p-6 gap-2 py-40">
-                <Globe className="w-8 h-8 text-slate-300" />
-                <span className="text-[9.5px] text-slate-400 font-bold uppercase tracking-wider">
-                  No Disease Reports Found
-                </span>
+            {verifyError && (
+              <div className="text-[10px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded px-2 py-1">
+                {verifyError}
               </div>
             )}
           </div>
 
-          <div className="h-6 shrink-0 border-t border-slate-100 bg-slate-50 px-3 flex items-center justify-between text-[8px] text-slate-400 font-mono font-bold tracking-wider">
-            <span>VERIFIER ENGINE: STANDBY</span>
-            <span>CONFIDENCE COMPLIANT</span>
+          <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
+            {isLoadingNews || isLoadingRecords ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 py-16 text-slate-400">
+                <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
+                <span className="text-xs font-mono">Retrieving WHO/CDC disease outbreak feeds...</span>
+              </div>
+            ) : isErrorNews && isErrorRecords ? (
+              <div className="p-4 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs">
+                Failed to retrieve live disease surveillance records from backend.
+              </div>
+            ) : filteredNews.length === 0 && filteredPublicRecords.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 py-16 text-slate-400">
+                <Info className="w-7 h-7 text-slate-500" />
+                <p className="text-xs font-semibold text-slate-300">No Disease Outbreak Records Match Filters</p>
+                <p className="text-[11px] text-slate-500">Try clearing the disease or source filter.</p>
+              </div>
+            ) : (
+              <>
+                {/* WHO Disease Outbreak News & Surveillance Reports */}
+                {filteredNews.map((report: any) => {
+                  const verified = verificationsMap[report.id];
+                  return (
+                    <div key={report.id} className="eoc-subcard p-3 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">
+                          {report.source || "Official Feed"}
+                        </span>
+                        <span
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded border uppercase ${
+                            verified
+                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                              : "bg-slate-800 text-slate-300 border-slate-700"
+                          }`}
+                        >
+                          {verified ? `${verified.status} (${verified.confidence_score}%)` : "UNVERIFIED"}
+                        </span>
+                      </div>
+
+                      <h4 className="text-xs font-bold text-slate-100 leading-snug">{report.title}</h4>
+                      <p className="text-[11px] text-slate-400 line-clamp-3 leading-relaxed">
+                        {report.content}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2 bg-[#060D1A] border border-[#1E2E4A] rounded p-2 text-[10px]">
+                        <div>
+                          <span className="text-slate-500 block">Disease / Pathogen</span>
+                          <span className="font-semibold text-slate-200">
+                            {report.disease || "Unspecified"}
+                            {report.pathogen ? ` (${report.pathogen})` : ""}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Location</span>
+                          <span className="font-semibold text-slate-200">
+                            {[report.city, report.state, report.country].filter(Boolean).join(", ") || "Global"}
+                          </span>
+                        </div>
+                        {report.reported_cases !== null && report.reported_cases !== undefined && (
+                          <div>
+                            <span className="text-slate-500 block">Reported Cases</span>
+                            <span className="tech-mono font-bold text-amber-300">
+                              {Number(report.reported_cases).toLocaleString()}
+                            </span>
+                          </div>
+                        )}
+                        {report.reported_deaths !== null && report.reported_deaths !== undefined && (
+                          <div>
+                            <span className="text-slate-500 block">Reported Deaths</span>
+                            <span className="tech-mono font-bold text-rose-400">
+                              {Number(report.reported_deaths).toLocaleString()}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 border-t border-[#1E2E4A]/70 text-[10px]">
+                        <span className="tech-mono text-slate-400">
+                          {report.publication_date
+                            ? new Date(report.publication_date).toLocaleDateString()
+                            : "Date N/A"}
+                        </span>
+
+                        <div className="flex items-center gap-2">
+                          {report.url && (
+                            <a
+                              href={report.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-semibold"
+                            >
+                              Source <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          {!verified && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleVerifyReport(e, report.id)}
+                              disabled={verifyingId !== null}
+                              className="px-2 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold flex items-center gap-1 disabled:opacity-50"
+                            >
+                              {verifyingId === report.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3 h-3" />
+                              )}
+                              Verify
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Normalized Multi-Disease Public Health Ingestion Records */}
+                {filteredPublicRecords.slice(0, 15).map((rec) => (
+                  <div key={rec.id} className="eoc-subcard p-3 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase text-emerald-300">
+                        {rec.source_name}
+                      </span>
+                      <span className="tech-mono text-[10px] text-slate-400">
+                        Obs: {rec.observation_date}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-100">
+                      <span>{rec.disease}</span>
+                      <span className="text-cyan-300">{rec.country_or_region}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-[10px] text-slate-300 tech-mono">
+                      {rec.new_cases !== null && <span>New Cases: {rec.new_cases.toLocaleString()}</span>}
+                      {rec.cumulative_cases !== null && (
+                        <span>Total Cases: {rec.cumulative_cases.toLocaleString()}</span>
+                      )}
+                      {rec.cumulative_deaths !== null && (
+                        <span className="text-rose-300">Deaths: {rec.cumulative_deaths.toLocaleString()}</span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 border-t border-[#1E2E4A]/70">
+                      <span>Collected: {new Date(rec.collected_at).toLocaleString()}</span>
+                      {rec.source_url && (
+                        <a
+                          href={rec.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-cyan-400 hover:underline flex items-center gap-1"
+                        >
+                          Dataset <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: ISOLATION FOREST ANOMALY DETECTION */}
+      {feedTab === "ANOMALIES" && (
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <div className="p-3 border-b border-[#1E2E4A] bg-[#0B1526] flex items-center justify-between shrink-0">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                <Radar className="w-3.5 h-3.5" /> Anomaly Detection ({selectedCountryName})
+              </span>
+              <p className="text-[10px] text-slate-400">
+                Isolation Forest differentiates true outbreak surges from reporting spikes
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => refetchAnomalies()}
+              className="text-[10px] font-semibold text-slate-300 hover:text-cyan-300 px-2 py-1 rounded border border-[#1E2E4A] bg-[#060D1A]"
+            >
+              <RefreshCw className="w-3 h-3" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
+            {isLoadingAnomalies ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 py-16 text-slate-400">
+                <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+                <span className="text-xs font-mono">Scanning multi-variate time series for anomalies...</span>
+              </div>
+            ) : isErrorAnomalies ? (
+              <div className="p-4 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs flex flex-col gap-1">
+                <span className="font-bold">Anomaly Detection Unavailable</span>
+                <span>{(anomalyError as Error)?.message || "Insufficient historical window for Isolation Forest."}</span>
+              </div>
+            ) : !anomalyData ? (
+              <div className="text-xs text-slate-400 py-12 text-center">Select a country to evaluate anomalies.</div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="eoc-subcard p-2 text-center">
+                    <span className="text-[9px] text-slate-400 uppercase block">Evaluated Days</span>
+                    <span className="tech-mono text-sm font-bold text-slate-100">
+                      {anomalyData.evaluated_days}
+                    </span>
+                  </div>
+                  <div className="eoc-subcard p-2 text-center border-rose-500/30">
+                    <span className="text-[9px] text-slate-400 uppercase block">Outbreak Surges</span>
+                    <span className="tech-mono text-sm font-bold text-rose-400">
+                      {anomalyData.outbreak_signals_count}
+                    </span>
+                  </div>
+                  <div className="eoc-subcard p-2 text-center border-amber-500/30">
+                    <span className="text-[9px] text-slate-400 uppercase block">Reporting Spikes</span>
+                    <span className="tech-mono text-sm font-bold text-amber-300">
+                      {anomalyData.non_outbreak_anomalies_count}
+                    </span>
+                  </div>
+                </div>
+
+                {anomalyData.anomalies.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 py-12 text-slate-400">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-400" />
+                    <p className="text-xs font-semibold text-slate-200">No Statistical Anomalies Detected</p>
+                    <p className="text-[11px] text-slate-500">
+                      Observed case trajectories in {anomalyData.country_name} remain within baseline thresholds.
+                    </p>
+                  </div>
+                ) : (
+                  anomalyData.anomalies.map((anom, idx) => (
+                    <div key={`${anom.date}-${idx}`} className="eoc-subcard p-3 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="tech-mono text-[11px] font-bold text-slate-100">{anom.date}</span>
+                        <span
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded border uppercase ${
+                            anom.is_outbreak_signal
+                              ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                              : "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                          }`}
+                        >
+                          {anom.is_outbreak_signal ? "OUTBREAK SIGNAL" : anom.anomaly_category}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{anom.detector_summary}</p>
+                      <p className="text-[10px] text-slate-400">{anom.classification_reason}</p>
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 border-t border-[#1E2E4A]/70">
+                        <span className="tech-mono">Score: {Number(anom.anomaly_score).toFixed(3)}</span>
+                        <span className="font-semibold text-slate-300">Severity: {anom.severity}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+
+                {anomalyData.disclaimer && (
+                  <div className="text-[10px] text-slate-400 bg-[#060D1A] border border-[#1E2E4A] rounded p-2">
+                    {anomalyData.disclaimer}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
       )}

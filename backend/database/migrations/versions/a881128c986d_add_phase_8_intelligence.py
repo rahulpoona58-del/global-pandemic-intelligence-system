@@ -27,8 +27,8 @@ def upgrade() -> None:
     sa.Column('url', sa.String(length=500), nullable=True),
     sa.Column('reliability_score', sa.Float(), nullable=False),
     sa.Column('is_active', sa.Boolean(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_intelligence_sources_created_at'), 'intelligence_sources', ['created_at'], unique=False)
@@ -52,8 +52,8 @@ def upgrade() -> None:
     sa.Column('mutation_activity', sa.String(length=50), nullable=False),
     sa.Column('evidence_confidence', sa.Float(), nullable=False),
     sa.Column('source_id', sa.UUID(), nullable=True),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['source_id'], ['intelligence_sources.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -70,8 +70,8 @@ def upgrade() -> None:
     sa.Column('status', sa.String(length=50), nullable=False),
     sa.Column('records_count', sa.Integer(), nullable=False),
     sa.Column('error_message', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['source_id'], ['intelligence_sources.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -88,8 +88,8 @@ def upgrade() -> None:
     sa.Column('claims_checked', sa.Integer(), nullable=False),
     sa.Column('claims_verified', sa.Integer(), nullable=False),
     sa.Column('last_updated', sa.DateTime(timezone=True), nullable=False),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['source_id'], ['intelligence_sources.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -105,8 +105,8 @@ def upgrade() -> None:
     sa.Column('status', sa.String(length=50), nullable=False),
     sa.Column('confidence_score', sa.Float(), nullable=False),
     sa.Column('extracted_at', sa.DateTime(timezone=True), nullable=False),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['disease_event_id'], ['disease_events.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -130,8 +130,8 @@ def upgrade() -> None:
     sa.Column('healthcare_overload_probability', sa.Float(), nullable=False),
     sa.Column('scenario_assumptions', sa.Text(), nullable=False),
     sa.Column('simulated_at', sa.DateTime(timezone=True), nullable=False),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['event_id'], ['disease_events.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -147,8 +147,8 @@ def upgrade() -> None:
     sa.Column('snippet', sa.Text(), nullable=True),
     sa.Column('relationship_type', sa.String(length=50), nullable=False),
     sa.Column('confidence_weight', sa.Float(), nullable=False),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['claim_id'], ['claims.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['source_id'], ['intelligence_sources.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
@@ -167,8 +167,8 @@ def upgrade() -> None:
     sa.Column('variant', sa.String(length=50), nullable=True),
     sa.Column('claim_id', sa.UUID(), nullable=True),
     sa.Column('notes', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     sa.ForeignKeyConstraint(['claim_id'], ['claims.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )

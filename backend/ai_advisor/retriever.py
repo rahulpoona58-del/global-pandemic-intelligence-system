@@ -7,6 +7,13 @@ class TFIDFRetriever:
     Operates dynamically in standard Python memory libraries to guarantee
     absolute stability in closed systems, sandboxes, and production containers.
     """
+
+    QUERY_STOPWORDS = {
+        "a", "an", "the", "about", "and", "are", "at", "be", "by", "can", "do",
+        "for", "from", "give", "how", "in", "is", "it", "me", "of", "on", "or",
+        "please", "show", "tell", "that", "this", "to", "us", "was", "what",
+        "when", "where", "which", "who", "why", "with",
+    }
     
     @staticmethod
     def _tokenize(text: str) -> List[str]:
@@ -27,9 +34,11 @@ class TFIDFRetriever:
         if not documents:
             return []
 
-        # Tokenize documents and query
+        # Tokenize documents and query (filter filler query stopwords unless query contains only stopwords)
         tokenized_docs = [cls._tokenize(doc["text"]) for doc in documents]
-        tokenized_query = cls._tokenize(query)
+        raw_query_tokens = cls._tokenize(query)
+        filtered_tokens = [t for t in raw_query_tokens if t not in cls.QUERY_STOPWORDS]
+        tokenized_query = filtered_tokens if filtered_tokens else raw_query_tokens
 
         # Build vocabulary from document corpus
         vocab = set()

@@ -4,8 +4,9 @@ from datetime import date, timedelta, datetime, timezone
 from sqlalchemy.orm import Session
 from backend.database.models import (
     Country, PandemicMetric, VaccinationMetric,
-    HealthcareCapacity, RiskAssessment, Alert
+    HealthcareCapacity, RiskAssessment, Alert, Forecast
 )
+from backend.ml.evaluation import MEDICAL_DISCLAIMER
 from backend.risk_engine.calculator import RiskCalculator
 
 logger = logging.getLogger("RiskAssessmentService")
@@ -163,3 +164,116 @@ class RiskAssessmentService:
             if res:
                 success_count += 1
         return success_count
+
+    @staticmethod
+    def explain_country_risk(
+        db: Session,
+        country_code: str,
+        target_date: date | None = None,
+    ) -> dict | None:
+        """
+        Builds a transparent risk explanation distinguishing OBSERVED surveillance inputs
+        (and any defaulted missing auxiliary series) from separate ML PREDICTED forecasts.
+        """
+        country = db.query(Country).filter(Country.code == country_code.upper()).first()
+        if not country:
+            return None
+
+        pm_q = db.query(PandemicMetric).filter(PandemicMetric.country_id == country.id)
+        if target_date:
+            p_metric = pm_q.filter(PandemicMetric.date == target_date).first()
+        else:
+            p_metric = pm_q.order_by(PandemicMetric.date.desc()).first()
+
+        if not p_metric:
+            return {
+                "success": False,
+                "country_code": country.code,
+                "error": f"No observed PandemicMetric telemetry exists for {country.code}.",
+            }
+
+        obs_date = p_metric.date
+        yesterday_p = (
+            db.query(PandemicMetric)
+            .filter(
+                PandemicMetric.country_id == country.id,
+                PandemicMetric.date == obs_date - timedelta(days=1),
+            )
+            .first()
+        )
+        yesterday_deaths = yesterday_p.daily_new_deaths if yesterday_p else 0
+
+        v_metric = (
+            db.query(VaccinationMetric)
+            .filter(VaccinationMetric.country_id == country.id, VaccinationMetric.date <= obs_date)
+            .order_by(VaccinationMetric.date.desc())
+            .first()
+        )
+        hc_metric = (
+            db.query(HealthcareCapacity)
+            .filter(HealthcareCapacity.country_id == country.id, HealthcareCapacity.date <= obs_date)
+            .order_by(HealthcareCapacity.date.desc())
+            .first()
+        )
+
+        has_vax = v_metric is not None
+        has_hc = hc_metric is not None
+        vax_pct = v_metric.population_vaccinated_pct if v_metric else 0.0
+        total_icu = hc_metric.total_icu_beds if hc_metric and hc_metric.total_icu_beds > 0 else 1000
+        occupied_icu = hc_metric.occupied_icu_beds if hc_metric else 0
+        stress_idx = hc_metric.hospital_stress_index if hc_metric else 0.0
+
+        breakdown = RiskCalculator.explain_country_risk_score(
+            active_cases=p_metric.active_cases,
+            population=country.population,
+            daily_deaths=p_metric.daily_new_deaths,
+            yesterday_deaths=yesterday_deaths,
+            vaccination_pct=vax_pct,
+            occupied_icu=occupied_icu,
+            total_icu=total_icu,
+            hospital_stress_idx=stress_idx,
+            transmission_rate=p_metric.transmission_rate,
+            has_healthcare_observation=has_hc,
+            has_vaccination_observation=has_vax,
+        )
+
+        # Fetch separate ML forecasts strictly tagged as PREDICTED (never mixed into observed risk score)
+        future_forecasts = (
+            db.query(Forecast)
+            .filter(Forecast.country_id == country.id)
+            .order_by(Forecast.forecast_date.desc(), Forecast.target_date.asc())
+            .limit(6)
+            .all()
+        )
+
+        return {
+            "success": True,
+            "country_code": country.code,
+            "country_name": country.name,
+            "observed_risk_assessment": {
+                "data_classification": "OBSERVED" if (has_vax and has_hc) else "PARTIAL_OBSERVED",
+                "observation_date": obs_date.isoformat(),
+                "source_name": p_metric.source_name,
+                "vaccination_observation_date": v_metric.date.isoformat() if v_metric else None,
+                "healthcare_observation_date": hc_metric.date.isoformat() if hc_metric else None,
+                **breakdown,
+            },
+            "predicted_forecast_outlook": {
+                "data_classification": "PREDICTED",
+                "note": "ML predictions are strictly separated from observed risk scoring and are NOT factored into composite_risk_score.",
+                "horizons": [
+                    {
+                        "model_name": f.model_name,
+                        "forecast_date": f.forecast_date.isoformat(),
+                        "target_date": f.target_date.isoformat(),
+                        "predicted_cases": f.predicted_cases,
+                        "predicted_deaths": f.predicted_deaths,
+                        "confidence_lower": f.confidence_interval_lower,
+                        "confidence_upper": f.confidence_interval_upper,
+                    }
+                    for f in future_forecasts
+                ],
+            },
+            "medically_validated": False,
+            "disclaimer": MEDICAL_DISCLAIMER,
+        }

@@ -12,14 +12,15 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 # Import Base and models so that Alembic has access to standard metadata definitions
 from backend.database.models import Base
-from backend.database.session import DATABASE_URL
+from backend.database.session import DATABASE_URL, RAW_DATABASE_URL
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
 
-# Overwrite the alembic.ini connection string with the active environment variable
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+# In offline SQL generation mode (--sql), honor RAW_DATABASE_URL (e.g. PostgreSQL) when provided
+active_url = RAW_DATABASE_URL if context.is_offline_mode() and os.getenv("DATABASE_URL") else DATABASE_URL
+config.set_main_option("sqlalchemy.url", active_url)
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

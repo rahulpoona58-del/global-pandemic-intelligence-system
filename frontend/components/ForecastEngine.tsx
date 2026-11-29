@@ -225,7 +225,7 @@ export default function ForecastEngine({
               </span>
             </div>
             <p className="text-[9px] text-zinc-400 font-mono italic leading-tight">
-              "{activeLstm ? activeLstm.explanation : "Waiting for model inference synchronization run."}"
+              &ldquo;{activeLstm ? activeLstm.explanation : "Waiting for model inference synchronization run."}&rdquo;
             </p>
           </div>
 

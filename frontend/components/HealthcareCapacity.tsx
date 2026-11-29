@@ -1,8 +1,25 @@
 "use client";
 
-import React from "react";
-import { Activity, ShieldAlert, Heart, X, Info, AlertTriangle } from "lucide-react";
-import { motion } from "framer-motion";
+import React, { useMemo } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  BedDouble,
+  HeartPulse,
+  Info,
+  Loader2,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 interface HealthcareCapacityProps {
   countryCode: string;
@@ -13,7 +30,10 @@ interface HealthcareCapacityProps {
   ppeSupplyDays: number | null;
   healthcareWorkersInfected: number;
   hospitalStressIndex: number;
-  onClose: () => void;
+  history?: any[];
+  isLoading?: boolean;
+  isError?: boolean;
+  onClose?: () => void;
 }
 
 export default function HealthcareCapacity({
@@ -25,197 +45,225 @@ export default function HealthcareCapacity({
   ppeSupplyDays,
   healthcareWorkersInfected,
   hospitalStressIndex,
-  onClose
+  history = [],
+  isLoading = false,
+  isError = false,
+  onClose,
 }: HealthcareCapacityProps) {
-  
-  const occupancyRate = totalIcuBeds > 0 ? (occupiedIcuBeds / totalIcuBeds) * 100 : 0;
-  
-  const renderBedMatrix = () => {
-    const beds = [];
-    const occupiedCount = Math.round(occupancyRate);
+  const hasCapacityTelemetry = totalIcuBeds > 0 || history.length > 0;
 
-    for (let i = 0; i < 100; i++) {
-      const isOccupied = i < occupiedCount;
-      const isVentilated = isOccupied && i < Math.round(occupiedCount * ventilatorUtilizationRate);
+  const icuPct =
+    totalIcuBeds > 0 ? Math.min(100, Math.round((occupiedIcuBeds / totalIcuBeds) * 100)) : 0;
+  const ventPct = Math.min(100, Math.round((ventilatorUtilizationRate || 0) * 100));
 
-      let bedColor = "bg-slate-100 border-slate-200";
-      if (isVentilated) {
-        bedColor = "bg-[#D32F2F] border-[#D32F2F]";
-      } else if (isOccupied) {
-        bedColor = "bg-[#ED6C02] border-[#ED6C02]";
-      }
+  const stressBadge =
+    hospitalStressIndex >= 70
+      ? { label: "CRITICAL STRAIN", cls: "bg-rose-500/15 text-rose-300 border-rose-500/40" }
+      : hospitalStressIndex >= 40
+      ? { label: "ELEVATED LOAD", cls: "bg-amber-500/15 text-amber-300 border-amber-500/40" }
+      : { label: "STABLE CAPACITY", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40" };
 
-      beds.push(
-        <div 
-          key={i} 
-          className={`w-2.5 h-2.5 rounded-[1px] border ${bedColor} transition-all duration-200`} 
-          title={isVentilated ? "ICU Bed Occupied (Ventilator Active)" : (isOccupied ? "ICU Bed Occupied" : "ICU Bed Available")}
-        />
-      );
-    }
-    return beds;
-  };
+  const trendData = useMemo(() => {
+    return (history || []).slice(-30).map((row) => ({
+      date: String(row.date).slice(5),
+      stressIndex: Number((row.hospital_stress_index ?? 0).toFixed(1)),
+      occupancyPct:
+        row.occupancy_rate !== undefined
+          ? Number(row.occupancy_rate.toFixed(1))
+          : row.total_icu_beds > 0
+          ? Number(((row.occupied_icu_beds / row.total_icu_beds) * 100).toFixed(1))
+          : 0,
+    }));
+  }, [history]);
 
-  let stressLevel = "STABLE";
-  let stressColorClass = "text-[#2E7D32] border-[#2E7D32]/20 bg-green-50/50";
-  if (hospitalStressIndex > 70) {
-    stressLevel = "CRITICAL CONTAINMENT PHASE";
-    stressColorClass = "text-[#D32F2F] border-[#D32F2F]/20 bg-red-50/50";
-  } else if (hospitalStressIndex > 40) {
-    stressLevel = "HIGH SECTOR LOAD";
-    stressColorClass = "text-[#ED6C02] border-[#ED6C02]/20 bg-amber-50/50";
-  } else if (hospitalStressIndex > 20) {
-    stressLevel = "ELEVATED SECTOR LOAD";
-    stressColorClass = "text-[#0F4C81] border-[#0F4C81]/20 bg-blue-50/50";
-  }
+  // 60-cell compact bed matrix
+  const matrixCells = 60;
+  const occupiedCells = totalIcuBeds > 0 ? Math.round((icuPct / 100) * matrixCells) : 0;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.96, x: -20 }}
-      animate={{ opacity: 1, scale: 1, x: 0 }}
-      exit={{ opacity: 0, scale: 0.96, x: -20 }}
-      transition={{ duration: 0.2 }}
-      className="absolute top-28 left-[21.5rem] bottom-6 w-80 z-40 flex flex-col gap-3 pointer-events-auto"
-    >
-      {/* 1. Header with Close Button */}
-      <div className="bg-white border border-slate-200 p-4 rounded-lg flex flex-col gap-1.5 shadow-md shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Heart className="w-4 h-4 text-[#D32F2F]" />
-            <h2 className="font-bold text-xs text-[#0F4C81] tracking-wider uppercase font-mono">
-              Healthcare Capacity
-            </h2>
+    <div className="eoc-panel p-4 flex flex-col gap-4">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#1E2E4A] pb-3">
+        <div className="flex items-center gap-2">
+          <HeartPulse className="w-4 h-4 text-rose-400" />
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100">
+              Healthcare Capacity Monitor · {countryName} ({countryCode})
+            </h3>
+            <p className="text-[10px] text-slate-400">
+              ICU occupancy, ventilator allocation, PPE reserves, and hospital stress trend
+            </p>
           </div>
+        </div>
+        {onClose && (
           <button
+            type="button"
             onClick={onClose}
-            className="w-6 h-6 rounded bg-slate-50 border border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-all flex items-center justify-center"
-            title="Close Capacity Monitor Overlay"
+            aria-label="Close healthcare panel"
+            className="p-1.5 rounded bg-[#060D1A] border border-[#1E2E4A] text-slate-400 hover:text-slate-100"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
-        </div>
-        <p className="text-[10px] text-slate-500 leading-normal font-medium">
-          Real-time intensive care unit bed occupancy, clinical ventilator allocations, and localized stress factors.
-        </p>
+        )}
       </div>
 
-      {/* 2. Tactical Telemetry HUD Panel */}
-      <div className="flex-1 bg-white border border-slate-200 rounded-lg shadow-md overflow-hidden flex flex-col p-4 gap-3.5">
-        
-        {/* ICU Bed status matrix grid */}
-        <div className="flex flex-col gap-2">
-          <div className="flex justify-between items-center text-[9px] font-bold text-slate-400 uppercase tracking-wider">
-            <span>ICU Bed Allocation (100 units)</span>
-            <span className="text-slate-700 font-bold">{occupancyRate.toFixed(0)}% Occupied</span>
+      {isLoading ? (
+        <div className="py-12 flex flex-col items-center gap-2 text-slate-400">
+          <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
+          <span className="text-xs font-mono">Loading hospital capacity records...</span>
+        </div>
+      ) : isError ? (
+        <div className="p-4 rounded border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          Unable to retrieve healthcare capacity metrics from backend API.
+        </div>
+      ) : !hasCapacityTelemetry ? (
+        <div className="py-12 flex flex-col items-center justify-center text-center gap-2 text-slate-400">
+          <Info className="w-7 h-7 text-slate-500" />
+          <p className="text-xs font-semibold text-slate-200">
+            No Hospital Capacity Telemetry Stored for {countryName}
+          </p>
+          <p className="text-[11px] text-slate-500 max-w-md">
+            ICU bed counts and ventilator utilization are only shown when reported in the database.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Left KPI + Matrix */}
+          <div className="lg:col-span-5 flex flex-col gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="eoc-subcard p-3">
+                <span className="text-[10px] text-slate-400 uppercase flex items-center gap-1">
+                  <BedDouble className="w-3 h-3 text-cyan-400" /> ICU Occupancy
+                </span>
+                <span className="tech-mono text-lg font-bold text-slate-100 mt-1 block">
+                  {icuPct}%
+                </span>
+                <span className="tech-mono text-[10px] text-slate-400">
+                  {occupiedIcuBeds.toLocaleString()} / {totalIcuBeds.toLocaleString()} beds
+                </span>
+              </div>
+
+              <div className="eoc-subcard p-3">
+                <span className="text-[10px] text-slate-400 uppercase flex items-center gap-1">
+                  <Activity className="w-3 h-3 text-amber-400" /> Ventilators
+                </span>
+                <span className="tech-mono text-lg font-bold text-amber-300 mt-1 block">
+                  {ventPct}%
+                </span>
+                <span className="text-[10px] text-slate-400">Active utilization</span>
+              </div>
+            </div>
+
+            {/* ICU Bed Matrix */}
+            <div className="eoc-subcard p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-bold uppercase tracking-wider text-slate-300">
+                  ICU Bed Matrix
+                </span>
+                <span
+                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded border uppercase ${stressBadge.cls}`}
+                >
+                  {stressBadge.label} ({hospitalStressIndex.toFixed(1)}/100)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-1">
+                {Array.from({ length: matrixCells }).map((_, idx) => {
+                  const active = idx < occupiedCells;
+                  return (
+                    <div
+                      key={idx}
+                      className={`h-2.5 rounded-sm ${
+                        active
+                          ? icuPct >= 80
+                            ? "bg-rose-500"
+                            : "bg-cyan-400"
+                          : "bg-[#111E33] border border-[#1E2E4A]"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* PPE & Staff */}
+            <div className="grid grid-cols-2 gap-2.5 text-[11px]">
+              <div className="eoc-subcard p-2.5 flex flex-col gap-0.5">
+                <span className="text-[10px] text-slate-400">PPE Stockpile Reserve</span>
+                <span
+                  className={`tech-mono font-bold ${
+                    ppeSupplyDays !== null && ppeSupplyDays < 15 ? "text-rose-400" : "text-emerald-300"
+                  }`}
+                >
+                  {ppeSupplyDays !== null ? `${ppeSupplyDays} Days` : "Not Reported"}
+                </span>
+              </div>
+              <div className="eoc-subcard p-2.5 flex flex-col gap-0.5">
+                <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                  <ShieldAlert className="w-3 h-3 text-amber-400" /> Staff Infections
+                </span>
+                <span className="tech-mono font-bold text-slate-100">
+                  {healthcareWorkersInfected.toLocaleString()}
+                </span>
+              </div>
+            </div>
           </div>
 
-          <div className="bg-slate-50 rounded-lg border border-slate-200 p-3 flex flex-col gap-3 items-center">
-            <div className="grid grid-cols-10 gap-1.5">
-              {renderBedMatrix()}
-            </div>
-            
-            {/* Grid legend metrics */}
-            <div className="flex gap-4 text-[8px] tracking-wider font-bold">
-              <span className="flex items-center gap-1 text-slate-400">
-                <span className="w-2 h-2 bg-slate-200 rounded-full" />
-                Available ({100 - Math.round(occupancyRate)})
+          {/* Right Historical Stress & Occupancy Trend */}
+          <div className="lg:col-span-7 eoc-subcard p-3 flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                Hospital Stress Index & ICU Occupancy Trend
               </span>
-              <span className="flex items-center gap-1 text-[#ED6C02]">
-                <span className="w-2 h-2 bg-[#ED6C02] rounded-full" />
-                Occupied ({Math.round(occupancyRate) - Math.round(occupancyRate * ventilatorUtilizationRate)})
-              </span>
-              <span className="flex items-center gap-1 text-[#D32F2F]">
-                <span className="w-2 h-2 bg-[#D32F2F] rounded-full" />
-                Ventilator ({Math.round(occupancyRate * ventilatorUtilizationRate)})
+              <span className="tech-mono text-[10px] text-slate-400">
+                {trendData.length} observations
               </span>
             </div>
+
+            {trendData.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center text-xs text-slate-500 py-14">
+                No historical healthcare snapshots available for charting.
+              </div>
+            ) : (
+              <div className="h-[220px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={trendData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1E2E4A" />
+                    <XAxis dataKey="date" tick={{ fill: "#94A3B8", fontSize: 10 }} />
+                    <YAxis domain={[0, 100]} tick={{ fill: "#94A3B8", fontSize: 10 }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#0B1526",
+                        borderColor: "#1E2E4A",
+                        borderRadius: "8px",
+                        fontSize: "11px",
+                        color: "#F8FAFC",
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="stressIndex"
+                      name="Stress Index"
+                      stroke="#F43F5E"
+                      fill="#F43F5E"
+                      fillOpacity={0.2}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="occupancyPct"
+                      name="ICU Occupancy %"
+                      stroke="#06B6D4"
+                      fill="#06B6D4"
+                      fillOpacity={0.18}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
         </div>
-
-        {/* Circular Ventilator Demand Dial */}
-        <div className="grid grid-cols-2 gap-3 items-center border-t border-slate-100 pt-3.5 shrink-0">
-          <div className="flex flex-col gap-1 text-[9.5px]">
-            <span className="text-slate-400 font-bold uppercase tracking-wider text-[8px]">
-              Ventilator Load
-            </span>
-            <span className="text-slate-700 font-bold">
-              {occupiedIcuBeds.toLocaleString()} / {totalIcuBeds.toLocaleString()} Beds
-            </span>
-            <span className="text-[#ED6C02] font-bold flex items-center gap-1">
-              <span className="w-1.5 h-1.5 bg-[#ED6C02] rounded-full" />
-              {(ventilatorUtilizationRate * 100).toFixed(0)}% Utilized
-            </span>
-          </div>
-          
-          <div className="flex justify-center">
-            <svg className="w-14 h-14 transform -rotate-90">
-              <circle cx="28" cy="28" r="24" fill="none" stroke="#F1F5F9" strokeWidth="4.5" />
-              <circle 
-                cx="28" cy="28" r="24" fill="none" 
-                stroke="#ED6C02" strokeWidth="4.5"
-                strokeDasharray={`${2 * Math.PI * 24}`}
-                strokeDashoffset={`${2 * Math.PI * 24 * (1 - ventilatorUtilizationRate)}`}
-                strokeLinecap="round"
-                className="transition-all duration-300"
-              />
-            </svg>
-          </div>
-        </div>
-
-        {/* Hospital Stress index progress */}
-        <div className="flex flex-col gap-2 border-t border-slate-100 pt-3.5 shrink-0">
-          <div className="flex justify-between items-center text-[9px] font-bold text-slate-400 tracking-wider">
-            <span>Healthcare Stress Index</span>
-            <span className="text-slate-700 font-bold">{hospitalStressIndex.toFixed(1)} / 100</span>
-          </div>
-
-          <div className="w-full flex flex-col gap-1 text-[9.5px]">
-            <div className="w-full h-2.5 bg-slate-100 border border-slate-200/50 rounded-full overflow-hidden p-[1px]">
-              <div 
-                className={`h-full rounded-full transition-all duration-300 ${
-                  hospitalStressIndex > 70 ? "bg-[#D32F2F]" : (hospitalStressIndex > 40 ? "bg-[#ED6C02]" : "bg-[#0F4C81]")
-                }`}
-                style={{ width: `${hospitalStressIndex}%` }}
-              />
-            </div>
-            {/* Status alerts */}
-            <div className={`border px-2 py-0.5 rounded text-[8px] font-bold tracking-widest text-center mt-1 uppercase ${stressColorClass}`}>
-              {stressLevel}
-            </div>
-          </div>
-        </div>
-
-        {/* Operational Staff Status & PPE Reserves */}
-        <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-3.5 shrink-0 mt-auto">
-          {/* Healthcare Workers Infected warnings */}
-          <div className="flex items-center justify-between text-[9.5px]">
-            <span className="text-slate-500 flex items-center gap-1.5 font-medium">
-              <AlertTriangle className="w-3.5 h-3.5 text-[#ED6C02] shrink-0" />
-              Infected Medical Staff
-            </span>
-            <span className="text-slate-700 font-bold">
-              {healthcareWorkersInfected.toLocaleString()} Staff
-            </span>
-          </div>
-
-          {/* PPE Inventory */}
-          <div className="flex items-center justify-between text-[9.5px]">
-            <span className="text-slate-500 flex items-center gap-1.5 font-medium">
-              <Info className="w-3.5 h-3.5 text-[#0F4C81] shrink-0" />
-              PPE Reserves Days
-            </span>
-            <span className={`font-bold ${ppeSupplyDays && ppeSupplyDays < 15 ? "text-[#D32F2F]" : "text-[#0F4C81]"}`}>
-              {ppeSupplyDays ? `${ppeSupplyDays} Days Left` : "Critical Shield Down"}
-            </span>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="h-4 shrink-0 flex items-center justify-between text-[8px] font-bold text-slate-400 tracking-wider uppercase border-t border-slate-100 pt-2">
-          <span>Bed Registry: Online</span>
-          <span>PPE Status: {ppeSupplyDays && ppeSupplyDays > 30 ? "Secure" : "Warning"}</span>
-        </div>
-      </div>
-    </motion.div>
+      )}
+    </div>
   );
 }
