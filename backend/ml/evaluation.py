@@ -6,8 +6,16 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Sequence
+
+
+def resolve_ml_artifact_dir(default_rel_path: str) -> str:
+    """Uses /tmp/ml_artifacts when running in Vercel's read-only serverless filesystem."""
+    if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+        return os.path.join(tempfile.gettempdir(), "ml_artifacts", os.path.basename(default_rel_path.rstrip("/\\")))
+    return default_rel_path
 
 import joblib
 import numpy as np

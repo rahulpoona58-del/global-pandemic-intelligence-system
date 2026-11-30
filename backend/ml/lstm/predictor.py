@@ -16,6 +16,7 @@ import numpy as np
 from sqlalchemy.orm import Session
 
 from backend.database.models import Country, Forecast
+from backend.ml.evaluation import resolve_ml_artifact_dir
 from backend.ml.lstm.model import TENSORFLOW_AVAILABLE, TrainableSequenceForecaster
 from backend.ml.lstm.trainer import LSTMTrainer, NumpyMinMaxScaler
 from backend.ml.preprocessing import load_country_multivariate_dataframe
@@ -32,12 +33,12 @@ class LSTMPredictionService:
     def __init__(
         self,
         db: Session,
-        save_dir: str = "backend/ml/lstm/saved_models",
+        save_dir: Optional[str] = None,
         lookback_window: int = 14,
         horizons: Sequence[int] = (7, 14, 30),
     ):
         self.db = db
-        self.save_dir = save_dir
+        self.save_dir = save_dir or resolve_ml_artifact_dir("backend/ml/lstm/saved_models")
         self.lookback_window = lookback_window
         self.horizons = sorted(set(int(h) for h in horizons))
         self.last_metadata: Dict[str, Any] = {}

@@ -1,11 +1,27 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import date as dt_date, datetime, timezone
+import importlib.util
 import logging
 import os
+from pathlib import Path
+import sys
 import time
+import types
 import uuid
 from typing import Dict, List, Optional
+
+# Ensure `backend.*` imports resolve both from repository root (local/Docker)
+# and when Vercel Services deploys `root: "backend"` with entrypoint `main:app`.
+_BACKEND_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _BACKEND_DIR.parent
+if (_REPO_ROOT / "backend" / "main.py").is_file() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+if "backend" not in sys.modules and importlib.util.find_spec("backend") is None:
+    _virtual_pkg = types.ModuleType("backend")
+    _virtual_pkg.__path__ = [str(_BACKEND_DIR)]
+    _virtual_pkg.__file__ = str(_BACKEND_DIR / "__init__.py")
+    sys.modules["backend"] = _virtual_pkg
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -71,11 +87,16 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     logger.info("Database schema metadata verified.")
 
-    if os.getenv("DISABLE_BACKGROUND_SCHEDULER", "false").lower() != "true":
+    if os.getenv("DISABLE_BACKGROUND_SCHEDULER", "false").lower() == "true":
+        logger.info("Background Ingestion Scheduler disabled via configuration.")
+    elif os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+        logger.info(
+            "Vercel serverless runtime detected: continuous background ETL scheduler loop is disabled; "
+            "trigger scheduled ingestion externally via POST /api/ingestion/run."
+        )
+    else:
         scheduler_task = asyncio.create_task(global_scheduler.start())
         logger.info("Background Ingestion Scheduler launched.")
-    else:
-        logger.info("Background Ingestion Scheduler disabled via configuration.")
 
     try:
         yield
@@ -114,6 +135,13 @@ CORS_ORIGINS = [
     ).split(",")
     if origin.strip() and origin.strip() != "*"
 ]
+
+for _vercel_host_var in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+    _vercel_host = os.getenv(_vercel_host_var, "").strip()
+    if _vercel_host:
+        _vercel_origin = _vercel_host if _vercel_host.startswith("https://") else f"https://{_vercel_host}"
+        if _vercel_origin not in CORS_ORIGINS:
+            CORS_ORIGINS.append(_vercel_origin)
 
 app.add_middleware(
     CORSMiddleware,
@@ -274,7 +302,11 @@ def health_check():
             "api": "healthy",
             "database": db_health["status"],
             "cache": redis_health["status"],
-            "scheduler": "running" if global_scheduler.is_running else "standby",
+            "scheduler": (
+                "running"
+                if global_scheduler.is_running
+                else ("serverless_standby" if (os.getenv("VERCEL") or os.getenv("VERCEL_ENV")) else "standby")
+            ),
             "risk_engine": "ready" if db_ok else "unavailable",
             "ai_advisor": "ready" if db_ok else "unavailable",
             "ml_forecaster": ml_mode_label if db_ok else "unavailable",

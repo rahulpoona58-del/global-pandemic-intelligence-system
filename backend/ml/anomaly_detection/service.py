@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from backend.database.models import Alert, Country
 from backend.ml.anomaly_detection.detector import AnomalyDetector, SKLEARN_AVAILABLE
-from backend.ml.evaluation import MEDICAL_DISCLAIMER
+from backend.ml.evaluation import MEDICAL_DISCLAIMER, resolve_ml_artifact_dir
 from backend.ml.preprocessing import load_country_multivariate_dataframe
 
 logger = logging.getLogger("AnomalyDetectionService")
@@ -29,9 +29,9 @@ class AnomalyDetectionService:
     isolated single-day blips from sustained epidemiological outbreak signals.
     """
 
-    def __init__(self, db: Session, save_dir: str = "backend/ml/anomaly_detection/saved_models"):
+    def __init__(self, db: Session, save_dir: Optional[str] = None):
         self.db = db
-        self.save_dir = save_dir
+        self.save_dir = save_dir or resolve_ml_artifact_dir("backend/ml/anomaly_detection/saved_models")
         os.makedirs(self.save_dir, exist_ok=True)
 
     @staticmethod

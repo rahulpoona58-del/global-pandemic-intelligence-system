@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Terminal, Send, X, AlertOctagon, HelpCircle, Activity, ShieldAlert, Cpu } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { getApiBaseUrl } from "@/lib/api";
 
 interface PandemicAdvisorProps {
   countryCode: string;
@@ -67,7 +68,7 @@ Select one of the tactical presets below or query my logic for immediate policy 
 
     try {
       // Connect to FastAPI server endpoint
-      const res = await fetch(`http://localhost:8000/api/advisor/sector/${countryCode}`);
+      const res = await fetch(`${getApiBaseUrl()}/api/advisor/sector/${countryCode}`);
       if (!res.ok) throw new Error("Connection failed");
       const data = await res.json();
       

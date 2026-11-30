@@ -9,9 +9,12 @@ export function getApiBaseUrl(): string {
     if (window.location.hostname === "127.0.0.1") {
       return "http://127.0.0.1:8000";
     }
-    return window.location.origin;
+    return "";
   }
-  return "http://localhost:8000";
+  if (process.env.NODE_ENV === "development" && !process.env.VERCEL) {
+    return "http://localhost:8000";
+  }
+  return "";
 }
 
 export async function fetchEOC<T = any>(

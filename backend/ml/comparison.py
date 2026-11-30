@@ -5,7 +5,7 @@ Reports honest out-of-sample MAE, RMSE, and MAPE without fabricating metrics.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from backend.ml.evaluation import (
     MEDICAL_DISCLAIMER,
     compute_regression_metrics,
     get_ml_runtime_status,
+    resolve_ml_artifact_dir,
     save_ml_artifact,
 )
 from backend.ml.lstm.trainer import LSTMTrainer
@@ -32,8 +33,9 @@ class ModelComparator:
         lookback_window: int = 14,
         horizons: Sequence[int] = (7, 14, 30),
         train_ratio: float = 0.75,
-        save_dir: str = "backend/ml/saved_comparisons",
+        save_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
+        save_dir = save_dir or resolve_ml_artifact_dir("backend/ml/saved_comparisons")
         clean_horizons = sorted(set(int(h) for h in horizons if int(h) >= 1))
         country, df, prep_meta = load_country_multivariate_dataframe(db, country_code)
         if country is None or df is None:

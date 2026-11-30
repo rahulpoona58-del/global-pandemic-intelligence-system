@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.database.models import Country, Forecast, PandemicMetric
 from backend.database.session import SessionLocal
+from backend.ml.evaluation import resolve_ml_artifact_dir
 from backend.ml.prophet.forecaster import ProphetForecaster
 
 logger = logging.getLogger("ProphetForecastingService")
@@ -25,9 +26,9 @@ class ProphetForecastingService:
     holdout evaluation metrics, reproducible artifact persistence, and DB commitments.
     """
 
-    def __init__(self, db: Session, save_dir: str = "backend/ml/prophet/saved_models"):
+    def __init__(self, db: Session, save_dir: Optional[str] = None):
         self.db = db
-        self.save_dir = save_dir
+        self.save_dir = save_dir or resolve_ml_artifact_dir("backend/ml/prophet/saved_models")
         os.makedirs(self.save_dir, exist_ok=True)
         self.last_evaluation_summary: Dict[str, Any] = {}
 

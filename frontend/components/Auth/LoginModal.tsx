@@ -291,7 +291,7 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
         </div>
 
         <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider tech-mono z-10">
-          API GATEWAY // {getApiBaseUrl()}
+          API GATEWAY // {getApiBaseUrl() || "SAME-ORIGIN (/api)"}
         </div>
       </div>
 
