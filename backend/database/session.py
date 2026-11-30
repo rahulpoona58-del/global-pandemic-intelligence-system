@@ -2,9 +2,10 @@ import os
 import time
 import logging
 from typing import Generator, Dict, Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -29,10 +30,25 @@ def _mask_db_url(url: str) -> str:
 
 
 def normalize_database_url(raw_url: str) -> str:
-    """Rewrites legacy postgres:// URL scheme to SQLAlchemy 2.0 postgresql://."""
-    if raw_url.startswith("postgres://"):
-        return raw_url.replace("postgres://", "postgresql://", 1)
-    return raw_url
+    """
+    Rewrites legacy postgres:// URL scheme to SQLAlchemy 2.0 postgresql:// and ensures
+    Neon managed PostgreSQL hostnames enforce TLS (sslmode=require) when unspecified.
+    """
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+
+    if url.startswith("postgresql"):
+        try:
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            query_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+            if host.endswith(".neon.tech") and "sslmode" not in query_params:
+                query_params["sslmode"] = "require"
+                url = urlunparse(parsed._replace(query=urlencode(query_params)))
+        except Exception:
+            pass
+    return url
 
 
 def initialize_database_engine(
@@ -49,24 +65,34 @@ def initialize_database_engine(
     pg_error: str | None = None
 
     if "postgresql" in normalized_url:
+        connect_timeout = int(os.getenv("PG_CONNECT_TIMEOUT", "10"))
+        is_serverless = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
         try:
             test_engine = create_engine(
                 normalized_url,
-                connect_args={"connect_timeout": 2},
+                connect_args={"connect_timeout": connect_timeout},
             )
             with test_engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             test_engine.dispose()
 
-            active_engine = create_engine(
-                normalized_url,
-                pool_size=20,
-                max_overflow=10,
-                pool_timeout=30,
-                pool_recycle=1800,
-                pool_pre_ping=True,
-                echo=False,
-            )
+            if is_serverless:
+                active_engine = create_engine(
+                    normalized_url,
+                    poolclass=NullPool,
+                    pool_pre_ping=True,
+                    echo=False,
+                )
+            else:
+                active_engine = create_engine(
+                    normalized_url,
+                    pool_size=20,
+                    max_overflow=10,
+                    pool_timeout=30,
+                    pool_recycle=1800,
+                    pool_pre_ping=True,
+                    echo=False,
+                )
             logger.info("Connected successfully to PostgreSQL database (%s).", _mask_db_url(normalized_url))
         except Exception as e:
             pg_error = f"{type(e).__name__}: PostgreSQL host unreachable"
@@ -107,7 +133,8 @@ def initialize_database_engine(
 RAW_DATABASE_URL = normalize_database_url(
     os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/pandemic_intel")
 )
-REQUIRE_POSTGRES = os.getenv("REQUIRE_POSTGRES", "false").lower() == "true"
+IS_PRODUCTION_ENV = os.getenv("ENVIRONMENT", "development").strip().lower() in {"production", "prod"}
+REQUIRE_POSTGRES = (os.getenv("REQUIRE_POSTGRES", "false").strip().lower() == "true") or IS_PRODUCTION_ENV
 
 engine, DATABASE_URL, IS_SQLITE_FALLBACK, POSTGRES_CONNECTION_ERROR = initialize_database_engine(
     RAW_DATABASE_URL,

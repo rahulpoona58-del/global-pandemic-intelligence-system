@@ -12,15 +12,23 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 # Import Base and models so that Alembic has access to standard metadata definitions
 from backend.database.models import Base
-from backend.database.session import DATABASE_URL, RAW_DATABASE_URL
+from backend.database.session import DATABASE_URL, RAW_DATABASE_URL, normalize_database_url
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
 
-# In offline SQL generation mode (--sql), honor RAW_DATABASE_URL (e.g. PostgreSQL) when provided
-active_url = RAW_DATABASE_URL if context.is_offline_mode() and os.getenv("DATABASE_URL") else DATABASE_URL
-config.set_main_option("sqlalchemy.url", active_url)
+# Prefer DIRECT_DATABASE_URL / DATABASE_URL_UNPOOLED for DDL migrations on Neon (avoids pooler lock issues).
+direct_url = os.getenv("DIRECT_DATABASE_URL") or os.getenv("DATABASE_URL_UNPOOLED")
+if direct_url:
+    active_url = normalize_database_url(direct_url)
+elif context.is_offline_mode() and os.getenv("DATABASE_URL"):
+    active_url = RAW_DATABASE_URL
+else:
+    active_url = DATABASE_URL
+
+# Escape '%' for ConfigParser interpolation so URL-encoded Neon passwords never break Alembic.
+config.set_main_option("sqlalchemy.url", active_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

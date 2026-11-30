@@ -73,6 +73,65 @@ class TestInfrastructureVerification(unittest.TestCase):
         self.assertIn("CREATE TABLE users", ddl)
         self.assertIn("ec56b5f477dc", ddl)
 
+    def test_neon_url_normalization_and_ssl_enforcement(self):
+        neon_bare = normalize_database_url(
+            "postgres://neondb_owner:pw@ep-calm-hill-pooler.us-east-2.aws.neon.tech/neondb"
+        )
+        self.assertTrue(neon_bare.startswith("postgresql://"))
+        self.assertIn("sslmode=require", neon_bare)
+
+        neon_existing = normalize_database_url(
+            "postgresql://neondb_owner:pw@ep-calm-hill.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+        )
+        self.assertIn("sslmode=require", neon_existing)
+        self.assertIn("channel_binding=require", neon_existing)
+
+    def test_production_env_enforces_postgres_and_nullpool_on_vercel(self):
+        # Verify ENVIRONMENT=production rejects SQLite fallback when Postgres is unreachable
+        import subprocess
+        import sys
+
+        probe = (
+            "import os\n"
+            "os.environ['ENVIRONMENT'] = 'production'\n"
+            "os.environ['DATABASE_URL'] = 'postgresql://user:pw@127.0.0.1:59999/neondb'\n"
+            "os.environ.pop('REQUIRE_POSTGRES', None)\n"
+            "import backend.database.session\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", probe],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("REQUIRE_POSTGRES", res.stderr)
+
+        # Verify serverless VERCEL=1 selects NullPool when Postgres connects cleanly
+        mock_eng = MagicMock()
+        mock_conn = MagicMock()
+        mock_eng.connect.return_value.__enter__.return_value = mock_conn
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=False):
+            with patch("backend.database.session.create_engine", return_value=mock_eng) as ce:
+                initialize_database_engine(
+                    "postgresql://neondb_owner:pw@ep-x-pooler.aws.neon.tech/neondb?sslmode=require",
+                    require_postgres=True,
+                )
+        from sqlalchemy.pool import NullPool
+
+        self.assertGreaterEqual(ce.call_count, 2)
+        self.assertIs(ce.call_args_list[-1].kwargs.get("poolclass"), NullPool)
+
+    def test_alembic_percent_encoded_direct_url_offline(self):
+        root = Path(__file__).resolve().parent.parent
+        buf = io.StringIO()
+        cfg = Config(str(root / "backend" / "alembic.ini"), stdout=buf)
+        direct = "postgresql://user:pass%2B123%3D@ep-direct.us-east-2.aws.neon.tech/neondb?sslmode=require"
+        with patch.dict(os.environ, {"DIRECT_DATABASE_URL": direct}, clear=False):
+            with contextlib.redirect_stdout(buf):
+                command.upgrade(cfg, "head", sql=True)
+        self.assertIn("CREATE TABLE users", buf.getvalue())
+
     def test_docker_compose_production_architecture_wiring(self):
         root = Path(__file__).resolve().parent.parent
         compose_text = (root / "docker-compose.yml").read_text(encoding="utf-8")

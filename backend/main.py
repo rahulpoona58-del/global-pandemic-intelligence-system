@@ -47,7 +47,13 @@ from backend.database.models import (
     PandemicMetric,
     VaccinationMetric,
 )
-from backend.database.session import check_database_health, engine, get_db
+from backend.database.session import (
+    IS_PRODUCTION_ENV,
+    IS_SQLITE_FALLBACK,
+    check_database_health,
+    engine,
+    get_db,
+)
 from backend.data_ingestion.scheduler import global_scheduler
 from backend.services.cache import RedisCache
 from backend.auth.deps import RoleChecker
@@ -84,8 +90,11 @@ async def lifespan(app: FastAPI):
     global scheduler_task
     logger.info("WHO EOC Backend starting up...")
     validate_security_configuration()
-    Base.metadata.create_all(bind=engine)
-    logger.info("Database schema metadata verified.")
+    if IS_SQLITE_FALLBACK or not IS_PRODUCTION_ENV or os.getenv("AUTO_CREATE_TABLES", "false").lower() == "true":
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database schema metadata verified.")
+    else:
+        logger.info("Production PostgreSQL mode: automatic create_all skipped (managed via Alembic migrations).")
 
     if os.getenv("DISABLE_BACKGROUND_SCHEDULER", "false").lower() == "true":
         logger.info("Background Ingestion Scheduler disabled via configuration.")
